@@ -1,4 +1,4 @@
-import { DB_NAME } from "./constants.js?v=123";
+import { DB_NAME } from "./constants.js?v=124";
 
 const BOOKMARK_KEY = `${DB_NAME}-pdf-bookmarks`;
 const MAX_BOOKMARK_DOCUMENTS = 200;

@@ -1,4 +1,4 @@
-import { createPdfThumbnailCache } from "./pdf-thumbnails.js?v=123";
+import { createPdfThumbnailCache } from "./pdf-thumbnails.js?v=124";
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
