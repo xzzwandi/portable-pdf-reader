@@ -1,28 +1,28 @@
 const CACHE_PREFIX = "portable-pdf-reader-";
-const CACHE_NAME = "portable-pdf-reader-v121";
+const CACHE_NAME = "portable-pdf-reader-v122";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./styles.css?v=121",
-  "./app.js?v=121",
-  "./src/constants.js?v=121",
-  "./src/encryption.js?v=121",
-  "./src/encrypted-backups.js?v=121",
-  "./src/pdf-sources.js?v=121",
-  "./src/pdf-tools.js?v=121",
-  "./src/pdf-tools.css?v=121",
-  "./src/pdf-navigator.js?v=121",
-  "./src/pdf-navigator.css?v=121",
-  "./src/pdf-thumbnails.js?v=121",
-  "./src/utils.js?v=121",
-  "./src/export-blobs.js?v=121",
-  "./src/export-worker.js?v=121",
+  "./styles.css?v=122",
+  "./app.js?v=122",
+  "./src/constants.js?v=122",
+  "./src/encryption.js?v=122",
+  "./src/encrypted-backups.js?v=122",
+  "./src/pdf-sources.js?v=122",
+  "./src/pdf-tools.js?v=122",
+  "./src/pdf-tools.css?v=122",
+  "./src/pdf-navigator.js?v=122",
+  "./src/pdf-navigator.css?v=122",
+  "./src/pdf-thumbnails.js?v=122",
+  "./src/utils.js?v=122",
+  "./src/export-blobs.js?v=122",
+  "./src/export-worker.js?v=122",
   "./manifest.webmanifest",
   "./icons/icon.svg",
-  "./vendor/jszip/jszip.min.js?v=121",
-  "./vendor/epubjs/epub.min.js?v=121",
+  "./vendor/jszip/jszip.min.js?v=122",
+  "./vendor/epubjs/epub.min.js?v=122",
   "./vendor/pdfjs/pdf.min.mjs",
-  "./vendor/pdfjs/pdf.worker.mjs?v=121",
+  "./vendor/pdfjs/pdf.worker.mjs?v=122",
   "./vendor/libsodium/libsodium-wrappers.mjs",
   "./vendor/libsodium/libsodium-sumo.mjs",
 ];
@@ -48,6 +48,32 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+async function fetchNavigation(request) {
+  let response;
+  try {
+    response = await fetch(request);
+  } catch {
+    // A network failure can still use the last working shell.
+  }
+  if (response?.ok) {
+    if (response.headers.get("content-type")?.includes("text/html")) {
+      try {
+        const cache = await caches.open(CACHE_NAME);
+        await cache.put(request, response.clone());
+      } catch { /* The live page still works if storage is full. */ }
+    }
+    return response;
+  }
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    const cached = await cache.match(request);
+    if (cached?.ok) return cached;
+    const shell = await cache.match("./index.html");
+    if (shell?.ok) return shell;
+  } catch { /* Return the network result when cache storage is unavailable. */ }
+  return response || Response.error();
+}
+
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") {
     return;
@@ -60,15 +86,7 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (event.request.mode === "navigate" || event.request.destination === "document") {
-    event.respondWith(
-      fetch(event.request)
-        .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-          return response;
-        })
-        .catch(() => caches.match(event.request).then((cached) => cached || caches.match("./index.html"))),
-    );
+    event.respondWith(fetchNavigation(event.request));
     return;
   }
 

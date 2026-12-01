@@ -7,7 +7,7 @@ import {
   PDF_RANGE_CHUNK_SIZE,
   PDF_SOURCE_READ_RETRY_DELAY_MS,
   PDF_SOURCE_READ_RETRY_LIMIT,
-} from "./constants.js?v=121";
+} from "./constants.js?v=122";
 import {
   createChunkAad,
   createChunkIv,
@@ -17,8 +17,8 @@ import {
   getEncryptedPayloadSize,
   getEncryptionOriginalSize,
   getEncryptionTagBytes,
-} from "./encryption.js?v=121";
-import { clamp, wait } from "./utils.js?v=121";
+} from "./encryption.js?v=122";
+import { clamp, wait } from "./utils.js?v=122";
 
 const PDFJS_ROOT = new URL("../vendor/pdfjs/", import.meta.url).href;
 const PDFJS_WORKER_VERSION = APP_VERSION.replace(/^v/, "");
@@ -36,7 +36,7 @@ export function setPdfSourceDiagnosticHandler(handler) {
   diagnosticHandler = typeof handler === "function" ? handler : () => {};
 }
 
-function noteMetric(name) {
+export function notePdfMetric(name) {
   metricHandler(name);
 }
 
@@ -116,7 +116,7 @@ export class EncryptedDocumentSource {
       return this.chunkCache.get(chunkIndex);
     }
 
-    noteMetric("encryptedChunkReads");
+    notePdfMetric("encryptedChunkReads");
     const plainStart = chunkIndex * this.chunkSize;
     const plainLength = Math.min(this.chunkSize, Math.max(0, this.length - plainStart));
     const tagBytes = getEncryptionTagBytes(this.encryption);
@@ -279,7 +279,7 @@ class PdfDataRangeTransport extends pdfjsLib.PDFDataRangeTransport {
       return;
     }
 
-    noteMetric("pdfRangeRequests");
+    notePdfMetric("pdfRangeRequests");
     const safeBegin = clamp(Math.floor(begin), 0, this.length);
     const safeEnd = clamp(Math.ceil(end), safeBegin, this.length);
     noteDiagnostic("range-request", {
