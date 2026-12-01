@@ -1,9 +1,9 @@
 import sodium from "./vendor/libsodium/libsodium-wrappers.mjs";
-import { EPUB_FONT_SIZES, epubAppearance, epubPaper, styleEpubPage } from "./src/epub-appearance.js?v=123";
-import { createPdfMarginCache, croppedPdfViewport, FULL_PAGE, remapPdfPoint } from "./src/pdf-margins.js?v=123";
-import { createShelfRow, filterShelf, makeBookCover, cancelCoverWork } from "./src/bookshelf.js?v=123";
-import { createPdfTools } from "./src/pdf-tools.js?v=123";
-import { createPdfNavigator } from "./src/pdf-navigator.js?v=123";
+import { EPUB_FONT_SIZES, epubAppearance, epubPaper, styleEpubPage } from "./src/epub-appearance.js?v=124";
+import { createPdfMarginCache, croppedPdfViewport, FULL_PAGE, remapPdfPoint } from "./src/pdf-margins.js?v=124";
+import { createShelfRow, filterShelf, makeBookCover, cancelCoverWork } from "./src/bookshelf.js?v=124";
+import { createPdfTools } from "./src/pdf-tools.js?v=124";
+import { createPdfNavigator } from "./src/pdf-navigator.js?v=124";
 import {
   AES_GCM_ENCRYPTION_VERSION,
   AES_GCM_IV_BYTES,
@@ -56,7 +56,7 @@ import {
   XCHACHA_NONCE_BYTES,
   XCHACHA_NONCE_PREFIX_BYTES,
   XCHACHA_TAG_BYTES,
-} from "./src/constants.js?v=123";
+} from "./src/constants.js?v=124";
 import {
   bytesToHex,
   createChunkAad,
@@ -86,28 +86,28 @@ import {
   withPayloadOnlyEncryptedBlob,
   withoutEncryptedPayloadLocation,
   withoutPlainRecordName,
-} from "./src/encryption.js?v=123";
+} from "./src/encryption.js?v=124";
 import {
   clamp,
   wait,
   waitForNextFrame,
-} from "./src/utils.js?v=123";
+} from "./src/utils.js?v=124";
 import {
   createEncryptedBackupBlob,
   parseEncryptedBackupFile,
-} from "./src/encrypted-backups.js?v=123";
+} from "./src/encrypted-backups.js?v=124";
 import {
   createExportBlob,
   releaseExportBlob,
   transferExportBlobCleanup,
-} from "./src/export-blobs.js?v=123";
+} from "./src/export-blobs.js?v=124";
 import {
   BlobDocumentSource,
   EncryptedDocumentSource,
   createPdfLoadingTaskFromSource,
   setPdfSourceDiagnosticHandler,
   notePdfMetric,
-} from "./src/pdf-sources.js?v=123";
+} from "./src/pdf-sources.js?v=124";
 
 const els = {
   readerToolsTitle: document.getElementById("readerToolsTitle"),
@@ -3657,6 +3657,7 @@ async function handleNativeFullscreenExit() {
 function updateControls() {
   const hasDocument = Boolean(pdfDoc || epubBook);
   const epubMode = hasDocument && isEpubDocument();
+  const epubToolsBusy = epubMode && !canChangeEpubAppearance();
   const total = pdfDoc?.numPages || 0;
   const epubTotal = getEpubChapterTotal();
   const epubPercent = getEpubProgressPercent();
@@ -3697,7 +3698,7 @@ function updateControls() {
   els.zoomOutButton.disabled = !hasDocument || epubMode || state.zoom <= 0.6;
   els.zoomInButton.disabled = !hasDocument || epubMode || state.zoom >= 2.6;
   els.fitButton.disabled = !hasDocument || epubMode;
-  els.moreButton.disabled = !hasDocument;
+  els.moreButton.disabled = !hasDocument || epubToolsBusy;
   els.moreButton.textContent = epubMode ? "Aa 排版" : "页面";
   els.readerToolsOverlay.dataset.format = epubMode ? "epub" : "pdf";
   els.readerToolsTitle.textContent = epubMode ? "阅读排版" : "PDF 页面";
@@ -3709,9 +3710,10 @@ function updateControls() {
   if (epubMode) {
     const appearance = state.epubAppearance;
     els.epubSize.textContent = appearance.size + " px";
-    els.epubSmaller.disabled = appearance.size <= EPUB_FONT_SIZES[0];
-    els.epubLarger.disabled = appearance.size >= EPUB_FONT_SIZES.at(-1);
+    els.epubSmaller.disabled = epubToolsBusy || appearance.size <= EPUB_FONT_SIZES[0];
+    els.epubLarger.disabled = epubToolsBusy || appearance.size >= EPUB_FONT_SIZES.at(-1);
     for (const button of els.epubAppearance.querySelectorAll("[data-spacing], [data-paper]")) {
+      button.disabled = epubToolsBusy;
       const selected = button.dataset.spacing === appearance.spacing || button.dataset.paper === appearance.paper;
       button.setAttribute("aria-pressed", String(selected));
     }
@@ -8145,9 +8147,13 @@ function applyEpubAppearance() {
   }
 }
 
+function canChangeEpubAppearance() {
+  return Boolean(epubRendition && (!epubNavigationInProgress || epubAppearanceUpdate));
+}
+
 async function changeEpubAppearance(changes) {
   const rendition = epubRendition;
-  if (!rendition || !els.lockOverlay.hidden || (epubNavigationInProgress && !epubAppearanceUpdate)) return;
+  if (!canChangeEpubAppearance() || !els.lockOverlay.hidden) return;
   const previous = state.epubAppearance;
   const next = epubAppearance({ ...previous, ...changes });
   if (next.size === previous.size && next.spacing === previous.spacing && next.paper === previous.paper) return;

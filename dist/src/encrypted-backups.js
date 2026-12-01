@@ -5,7 +5,7 @@ import {
   ENCRYPTED_BACKUP_MAGIC,
   ENCRYPTED_BACKUP_MAX_HEADER_BYTES,
   ENCRYPTED_BACKUP_VERSION,
-} from "./constants.js?v=123";
+} from "./constants.js?v=124";
 import {
   getDocumentFormat,
   getEncryptedPayloadBlob,
@@ -18,8 +18,8 @@ import {
   withDetectedEncryptedPayloadLocation,
   withoutEncryptedPayloadLocation,
   withoutPlainRecordName,
-} from "./encryption.js?v=123";
-import { createUint32Bytes, readUint32Bytes } from "./utils.js?v=123";
+} from "./encryption.js?v=124";
+import { createUint32Bytes, readUint32Bytes } from "./utils.js?v=124";
 
 function isLibraryDocument(record) {
   return Boolean(record?.blob && typeof record.id === "string" && record.id.startsWith(DOCUMENT_ID_PREFIX));

@@ -1,5 +1,5 @@
 // Appended to the local browser-test build to exercise the same reader and storage code.
-import { setPdfSourceMetricHandler } from "./src/pdf-sources.js?v=123";
+import { setPdfSourceMetricHandler } from "./src/pdf-sources.js?v=124";
 
 function createSelfTestPdfBytes(label, pageCount = 3, fillerBytes = 0, blankPages = [], pageSizes = [], pageSpecs = []) {
   const encoder = new TextEncoder();
@@ -1033,6 +1033,13 @@ async function runAppearanceShelfSelfTest() {
   const book = await createEpubReadingFixture("山行手记");
   if (!await handleFileSelection(book)) throw new Error("Cannot open appearance fixture");
   const id = state.documentId;
+  setEpubLoading(true);
+  const appearanceButtons = [...els.epubAppearance.querySelectorAll("button")];
+  if (!els.moreButton.disabled || appearanceButtons.some(button => !button.disabled)) {
+    throw new Error("EPUB appearance accepted input while a new chapter was loading");
+  }
+  setEpubLoading(false);
+  await waitForPdfNavigationSelfTest(() => !els.moreButton.disabled && !els.epubLarger.disabled, "ready EPUB appearance controls");
   function paragraphVisible() {
     const view = getPrimaryEpubView();
     const paragraph = view.contents.document.querySelector('[data-paragraph="32"]');
