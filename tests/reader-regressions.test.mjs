@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import test from "node:test";
+import { epubAppearance } from "../src/epub-appearance.js";
 import { createExportBlob, releaseExportBlob, transferExportBlobCleanup, MAX_MEMORY_EXPORT_BYTES } from "../src/export-blobs.js";
 
 const source = fs.readFileSync(new URL("../app.js", import.meta.url), "utf8");
 function load(context, names) {
+  context.epubAppearance ??= epubAppearance;
+  context.state ??= { pdfCrop: false };
   context.pdfTools ??= null;
   context.pdfNavigator ??= null;
   for (const name of names) {
@@ -185,9 +188,10 @@ test("a large library reads its progress map once", async () => {
   let reads = 0;
   const element = () => ({ dataset: {}, classList: { toggle: noop }, append: noop, replaceChildren: noop });
   const context = vm.createContext({
-    isLibraryUnlocked: () => true,
+    isLibraryUnlocked: () => true, shelfCovers: new Map(), coverStamp: () => "",
+    createShelfRow: () => ({ item: element() }), applyShelfSearch: noop, releaseShelfCoverUrls: noop,
     els: { libraryOverlay: { hidden: false }, libraryList: element(), libraryEmptyState: {} },
-    libraryListDirty: true, libraryRenderRequestId: 0, libraryRecordCache: new Map(),
+    libraryListDirty: true, libraryRenderRequestId: 0, pendingShelfNames: 0, libraryRecordCache: new Map(),
     performance, waitForNextFrame: async () => {},
     readLibraryDocuments: async () => Array.from({ length: 1000 }, (_, i) => ({ id: `doc:${i}` })),
     getProgressMap: () => { reads++; return {}; },

@@ -8,9 +8,9 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="./icons/icon.svg" />
-    <link rel="stylesheet" href="./styles.css?v=122" />
-    <link rel="stylesheet" href="./src/pdf-tools.css?v=122" />
-    <link rel="stylesheet" href="./src/pdf-navigator.css?v=122" />
+    <link rel="stylesheet" href="./styles.css?v=123" />
+    <link rel="stylesheet" href="./src/pdf-tools.css?v=123" />
+    <link rel="stylesheet" href="./src/pdf-navigator.css?v=123" />
   </head>
   <body>
     <div class="app-shell">
@@ -20,7 +20,6 @@
           <div>
             <div class="brand-title">
               <h1>随身阅读</h1>
-              <span id="appVersion" class="version-badge">v122</span>
             </div>
             <p id="docName">未打开文件</p>
           </div>
@@ -28,7 +27,7 @@
 
         <div class="actions">
           <input id="fileInput" type="file" hidden />
-          <button id="libraryButton" type="button">书架</button>
+          <button id="libraryButton" type="button" aria-haspopup="dialog" aria-controls="libraryOverlay" aria-expanded="false">书架</button>
           <button id="openButton" class="primary" type="button">打开文件</button>
         </div>
       </header>
@@ -84,19 +83,33 @@
               <button id="pagedModeButton" type="button" aria-pressed="true">分页阅读</button>
               <button id="scrollModeButton" type="button" aria-pressed="false">连续阅读</button>
             </div>
-            <div class="reader-tools-zoom" role="group" aria-label="页面缩放">
+            <div id="epubAppearance" class="appearance-settings" hidden>
+              <div class="appearance-row" id="epubSizeRow"><span id="epubSizeLabel">字号</span><div class="appearance-options" role="group" aria-labelledby="epubSizeLabel">
+                <button type="button" id="epubSmaller" aria-label="减小字号">−</button><output id="epubSize" aria-label="正文字号">18 px</output><button type="button" id="epubLarger" aria-label="增大字号">＋</button>
+              </div></div>
+              <div class="appearance-row" id="epubSpacingRow"><span id="epubSpacingLabel">行距</span><div class="appearance-options" role="group" aria-labelledby="epubSpacingLabel">
+                <button type="button" data-spacing="compact">紧凑</button><button type="button" data-spacing="standard">标准</button><button type="button" data-spacing="loose">宽松</button>
+              </div></div>
+              <div class="appearance-row"><span id="epubPaperLabel">纸色</span><div class="appearance-options paper-options" role="group" aria-labelledby="epubPaperLabel">
+                <button type="button" data-paper="system">随系统</button><button type="button" data-paper="warm">暖纸</button><button type="button" data-paper="night">夜读</button>
+              </div></div>
+            </div>
+            <div id="pdfMarginOptions" class="appearance-row" hidden><span id="pdfMarginLabel">页面白边</span><div class="appearance-options" role="group" aria-labelledby="pdfMarginLabel">
+              <button type="button" id="pdfOriginalButton" aria-pressed="true">原页</button><button type="button" id="pdfCropButton" aria-pressed="false">裁白边</button>
+            </div></div>
+            <div id="pdfZoomTools" class="reader-tools-zoom" role="group" aria-label="页面缩放">
               <button id="zoomOutButton" type="button" aria-label="缩小">−</button>
               <button id="fitButton" type="button">适宽</button>
               <output id="zoomLevel" aria-label="当前缩放">100%</output>
               <button id="zoomInButton" type="button" aria-label="放大">+</button>
             </div>
-            <div class="reader-tools-grid">
+            <div id="pdfToolButtons" class="reader-tools-grid">
               <button id="pdfOutlineButton" type="button">PDF 目录</button>
               <button id="pdfSearchButton" type="button">搜索文字</button>
               <button id="pdfBookmarksButton" type="button">书签</button>
-              <button id="runtimeLogButton" type="button">复制诊断日志</button>
             </div>
             <p id="readerToolsHint" class="reader-tools-hint"></p>
+            <details class="reader-about"><summary>关于阅读器</summary><div><span>随身阅读 <span id="appVersion" class="version-badge">v123</span></span><button id="runtimeLogButton" type="button">复制诊断日志</button></div></details>
           </div>
         </section>
       </div>
@@ -139,12 +152,12 @@
       <div id="libraryOverlay" class="library-overlay" hidden>
         <section class="library-panel" role="dialog" aria-modal="true" aria-labelledby="libraryTitle">
           <header class="library-header">
-            <h2 id="libraryTitle">书架</h2>
-            <button id="libraryCloseButton" type="button" aria-label="关闭书架">关闭</button>
+            <div class="library-heading"><span class="library-seal" aria-hidden="true">读</span><h2 id="libraryTitle">我的书架</h2></div>
+            <div class="library-header-actions"><button id="librarySearchButton" type="button" aria-controls="librarySearchField" aria-expanded="false">找书</button><button id="libraryCloseButton" type="button" aria-label="关闭书架">关闭</button></div>
           </header>
-
+          <label id="librarySearchField" class="library-search" hidden><span>书名</span><input id="librarySearch" type="search" placeholder="搜索书名" autocomplete="off" /></label>
           <div id="libraryList" class="library-list"></div>
-          <p id="libraryEmptyState" class="library-empty">还没有保存过 PDF。</p>
+          <p id="libraryEmptyState" class="library-empty" role="status">书架还是空的。打开一本 PDF 或 EPUB 就能开始阅读。</p>
         </section>
       </div>
 
@@ -267,10 +280,10 @@
       </div>
     </div>
 
-    <script src="./vendor/jszip/jszip.min.js?v=122"></script>
-    <script src="./vendor/epubjs/epub.min.js?v=122"></script>
+    <script src="./vendor/jszip/jszip.min.js?v=123"></script>
+    <script src="./vendor/epubjs/epub.min.js?v=123"></script>
     <script type="module">
-      import { startReader } from "./app.js?v=122";
+      import { startReader } from "./app.js?v=123";
       startReader();
     </script>
   </body>

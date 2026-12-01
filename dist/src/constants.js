@@ -8,7 +8,7 @@ export const LAST_DOCUMENT_ID = "last-document";
 export const LOCK_KEY = `${DB_NAME}-lock`;
 export const PROGRESS_KEY = `${DB_NAME}-document-progress`;
 export const STATE_KEY = `${DB_NAME}-state`;
-export const APP_VERSION = "v122";
+export const APP_VERSION = "v123";
 
 export const ENCRYPTED_BACKUP_EXTENSION = ".pprenc";
 export const ENCRYPTED_BACKUP_MAGIC = "PPRENC1\n";

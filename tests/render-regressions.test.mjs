@@ -121,6 +121,7 @@ test("actual continuous rendering errors consume the retry budget and a successf
   let shouldFail = true;
   const canvas = { width: 10, height: 10 };
   Object.assign(context, {
+    state: { pdfCrop: false },
     pdfDoc: { numPages: 10, getPage: async () => {
       if (shouldFail) throw new Error("Unreadable page stream");
       return { render: () => ({ promise: Promise.resolve() }) };

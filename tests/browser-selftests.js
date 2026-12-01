@@ -1,7 +1,7 @@
 // Appended to the local browser-test build to exercise the same reader and storage code.
-import { setPdfSourceMetricHandler } from "./src/pdf-sources.js?v=122";
+import { setPdfSourceMetricHandler } from "./src/pdf-sources.js?v=123";
 
-function createSelfTestPdfBytes(label, pageCount = 3, fillerBytes = 0, blankPages = [], pageSizes = []) {
+function createSelfTestPdfBytes(label, pageCount = 3, fillerBytes = 0, blankPages = [], pageSizes = [], pageSpecs = []) {
   const encoder = new TextEncoder();
   const safeLabel = String(label).replace(/[()\\]/g, "\\$&");
   const objects = [];
@@ -15,14 +15,15 @@ function createSelfTestPdfBytes(label, pageCount = 3, fillerBytes = 0, blankPage
     const pageObjectId = 4 + pageIndex * 2;
     const contentObjectId = pageObjectId + 1;
     const height = pageSizes[pageIndex % pageSizes.length] || 180;
-    const content = blankPages.includes(pageIndex + 1) ? "" : pageSizes.length
+    const spec = pageSpecs[pageIndex];
+    const content = spec?.stream ?? (blankPages.includes(pageIndex + 1) ? "" : pageSizes.length
       ? Array.from({ length: Math.max(1, Math.floor(height / 90)) }, (_, line) =>
           `0 0 0 rg 24 ${height - 70 - line * 90} 250 7 re f BT /F1 16 Tf 24 ${height - 45 - line * 90} Td (${safeLabel} page ${pageIndex + 1} line ${line + 1}) Tj ET`).join("\n")
-      : `0 0 0 rg 36 82 220 12 re f BT /F1 22 Tf 36 120 Td (${safeLabel} page ${pageIndex + 1}) Tj ET`;
+      : `0 0 0 rg 36 82 220 12 re f BT /F1 22 Tf 36 120 Td (${safeLabel} page ${pageIndex + 1}) Tj ET`);
 
     pageObjectIds.push(pageObjectId);
     objects[pageObjectId] =
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 ${height}] ` +
+      `<< /Type /Page /Parent 2 0 R /MediaBox [${spec?.box || "0 0 320 " + height}] /Rotate ${spec?.rotate || 0} ` +
       `/Resources << /Font << /F1 ${fontObjectId} 0 R >> >> /Contents ${contentObjectId} 0 R >>`;
     objects[contentObjectId] = `<< /Length ${encoder.encode(content).length} >>\nstream\n${content}\nendstream`;
   }
@@ -945,6 +946,128 @@ async function runEpubReadingSelfTest() {
   showStatus("自测通过，EPUB 插图、阅读定位、切书和打开失败均已验证。");
 }
 
+function marginFixture() {
+  const text = "BT /F1 22 Tf 170 635 Td (Margin marker) Tj ET";
+  const drawing = "0.1 g 150 180 286 10 re f 157 765 190 8 re f " + text;
+  const image = "q 240 0 0 340 180 320 cm BI /W 2 /H 2 /CS /G /BPC 8 /F /AHx ID 20409070> EI Q";
+  const pages = [
+    { box: "0 0 610 990", stream: drawing }, { box: "0 0 610 990", stream: "" },
+    { box: "15 25 625 1015", rotate: 90, stream: drawing }, { box: "0 0 640 960", stream: image },
+    { box: "0 0 600 800", stream: "0.8 g 0 0 600 800 re f" },
+  ];
+  const bytes = createSelfTestPdfBytes("Margins", pages.length, 0, [], [], pages);
+  return new File([bytes], "白边测试.pdf", { type: "application/pdf", lastModified: 1234 });
+}
+
+async function checkCropText(pageNumber) {
+  const page = await pdfDoc.getPage(pageNumber);
+  const viewport = getScaledViewport(page);
+  const canvas = els.canvas;
+  const visible = () => Array.from(canvas.parentElement.querySelectorAll(".pdf-text-layer span"))
+    .find(span => span.textContent.includes("Margin marker") && span.isConnected);
+  await waitForPdfNavigationSelfTest(() => Boolean(visible()), "cropped PDF text layer");
+  const rect = visible().getBoundingClientRect();
+  const image = canvas.getBoundingClientRect();
+  const [x, y] = viewport.convertToViewportPoint(170, 635);
+  const left = image.left + x, top = image.top + y;
+  if (left < rect.left - 4 || left > rect.right + 4 || top < rect.top - 4 || top > rect.bottom + 4) {
+    throw new Error("Cropped text selection does not align with the original text baseline on page " + pageNumber);
+  }
+}
+
+async function runPdfCropSelfTest() {
+  const file = marginFixture();
+  if (!await handleFileSelection(file)) throw new Error("Cannot open margin fixture");
+  const id = state.documentId;
+  await setReadMode(READ_MODES.PAGED);
+  const first = await pdfDoc.getPage(1);
+  const original = getScaledViewport(first);
+  await changePdfCrop(true);
+  if (!state.pdfCrop || getScaledViewport(first).scale <= original.scale * 1.25) throw new Error("White margins did not enlarge the PDF content");
+  await checkCropText(1);
+  pdfTools.open("search");
+  const input = document.querySelector("#pdfSearchInput");
+  input.value = "Margin marker";
+  input.form.requestSubmit();
+  const result = () => document.querySelector(".pdf-search-results button");
+  await waitForPdfNavigationSelfTest(() => Boolean(result()), "cropped PDF search result");
+  result().click();
+  const highlight = () => els.canvas.parentElement.querySelector(".pdf-text-match.is-selected");
+  await waitForPdfNavigationSelfTest(() => Boolean(highlight()), "selected search result on cropped page");
+  const mark = highlight().getBoundingClientRect();
+  const sheet = els.canvas.getBoundingClientRect();
+  const sx = els.canvas.width / sheet.width, sy = els.canvas.height / sheet.height;
+  const markedPixels = els.canvas.getContext("2d").getImageData(
+    Math.floor((mark.left - sheet.left) * sx), Math.floor((mark.top - sheet.top) * sy),
+    Math.max(1, Math.ceil(mark.width * sx)), Math.max(1, Math.ceil(mark.height * sy)),
+  ).data;
+  let dark = 0;
+  for (let i = 0; i < markedPixels.length; i += 4) {
+    if (markedPixels[i] < 100 && markedPixels[i + 3] === 255) dark++;
+  }
+  if (dark < 12 || highlight().textContent !== "Margin marker") throw new Error("Cropped search highlight missed the printed text");
+  await goToPage(2);
+  if (pdfMargins.get(await pdfDoc.getPage(2)).left !== 0) throw new Error("Blank page was cropped");
+  await goToPage(3);
+  await checkCropText(3);
+  await goToPage(4);
+  if (pdfMargins.get(await pdfDoc.getPage(4)).left < 0.1) throw new Error("Image-only page was not independently cropped");
+  await goToPage(5);
+  const fullBleed = pdfMargins.get(await pdfDoc.getPage(5));
+  if (fullBleed.left || fullBleed.top || fullBleed.right !== 1 || fullBleed.bottom !== 1) throw new Error("Full-bleed illustration was clipped");
+  await goToPage(1);
+  await setReadMode(READ_MODES.SCROLL);
+  await scrollToContinuousPage(1);
+  const before = captureContinuousReadingAnchor();
+  await changePdfCrop(false);
+  if (captureContinuousReadingAnchor()?.page !== before?.page) throw new Error("Crop toggle moved to another continuous page");
+  await changePdfCrop(true);
+  if (!readDocumentProgress(id)?.pdfCrop || !els.continuousPages.querySelector('[data-rendered="true"] canvas')) throw new Error("Continuous crop did not commit");
+  await openTemporaryDocument(file);
+  if (state.pdfCrop) throw new Error("Temporary file inherited a different book's margins");
+  if (!await openDocumentFromLibrary(id) || !state.pdfCrop) throw new Error("Crop setting did not reopen with its book");
+  updateSelfTestResult("passed", "cropped selectable text and search highlights, rotation, scan, blank, full-bleed, continuous mode and per-book restore verified");
+}
+
+async function runAppearanceShelfSelfTest() {
+  const book = await createEpubReadingFixture("山行手记");
+  if (!await handleFileSelection(book)) throw new Error("Cannot open appearance fixture");
+  const id = state.documentId;
+  function paragraphVisible() {
+    const view = getPrimaryEpubView();
+    const paragraph = view.contents.document.querySelector('[data-paragraph="32"]');
+    const frame = view.iframe.getBoundingClientRect(), bounds = els.epubViewer.getBoundingClientRect();
+    return Array.from(paragraph.getClientRects()).some(r => frame.left + r.right > bounds.left &&
+      frame.left + r.left < bounds.right && frame.top + r.bottom > bounds.top && frame.top + r.top < bounds.bottom);
+  }
+  const view = getPrimaryEpubView();
+  const paragraph = view.contents.document.querySelector('[data-paragraph="32"]');
+  getEpubScrollContainer().scrollTop = paragraph.getBoundingClientRect().top;
+  await waitForNextFrame();
+  await changeEpubAppearance({ size: 20, spacing: "loose", paper: "night" });
+  const computed = view.iframe.contentWindow.getComputedStyle(paragraph);
+  if (!paragraphVisible() || computed.fontSize !== "20px" || computed.lineHeight !== "41px" ||
+      view.contents.document.documentElement.dataset.readerPaper !== "night") throw new Error("Scroll typography or original reading paragraph was lost");
+  await setEpubReadMode(READ_MODES.PAGED);
+  await Promise.all([changeEpubAppearance({ size: 22 }), changeEpubAppearance({ size: 24 })]);
+  if (!paragraphVisible() || state.epubAppearance.size !== 24) throw new Error("Rapid reflow lost the paged reading anchor");
+  const other = await createEpubReadingFixture("巷口来信");
+  await handleFileSelection(other);
+  if (state.epubAppearance.size !== 18 || state.epubAppearance.paper !== "system") throw new Error("Another book inherited the appearance");
+  await openLibrary();
+  const hero = els.libraryList.querySelector('[data-featured="true"] .library-name');
+  if (hero?.textContent !== "巷口来信") throw new Error("Recent book not featured");
+  els.librarySearch.value = "山行";
+  applyShelfSearch();
+  const visibleRows = Array.from(els.libraryList.querySelectorAll(".library-item")).filter(row => !row.hidden);
+  if (visibleRows.length !== 1 || visibleRows[0].dataset.documentId !== id) throw new Error("Shelf title search selected the wrong record");
+  const menu = visibleRows[0].querySelector("details");
+  if (menu.open || !menu.querySelector(".library-export") || !menu.querySelector(".library-delete")) throw new Error("Shelf management menu missing");
+  await openDocumentFromLibrary(id);
+  if (state.epubAppearance.size !== 24 || state.epubAppearance.paper !== "night" || !paragraphVisible()) throw new Error("Saved per-book appearance or position was lost");
+  updateSelfTestResult("passed", "live typography and reading anchors in both modes, per-book settings, recent shelf, title search and actions verified");
+}
+
 async function runSelfTest(mode) {
   if (
     ![
@@ -956,6 +1079,8 @@ async function runSelfTest(mode) {
       "lock-security",
       "library-concurrency",
       "epub-reading",
+      "appearance-shelf",
+      "pdf-crop",
       "rapid-switch",
       "reader-regressions",
       "pdf-navigation",
@@ -966,7 +1091,11 @@ async function runSelfTest(mode) {
   }
 
   try {
-    if (mode === "epub-reading") {
+    if (mode === "pdf-crop") {
+      await runPdfCropSelfTest();
+    } else if (mode === "appearance-shelf") {
+      await runAppearanceShelfSelfTest();
+    } else if (mode === "epub-reading") {
       await runEpubReadingSelfTest();
     } else if (mode === "library-concurrency") {
       await runLibraryConcurrencySelfTest();

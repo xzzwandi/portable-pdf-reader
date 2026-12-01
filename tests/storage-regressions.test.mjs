@@ -3,6 +3,7 @@ import { webcrypto } from "node:crypto";
 import fs from "node:fs";
 import vm from "node:vm";
 import test from "node:test";
+import { epubAppearance } from "../src/epub-appearance.js";
 import * as encryption from "../src/encryption.js";
 import * as backups from "../src/encrypted-backups.js";
 import { EncryptedDocumentSource } from "../src/pdf-sources.js";
@@ -154,7 +155,7 @@ for (const format of ["pdf", "epub"]) {
     const context = vm.createContext({
       DOCUMENT_ID_PREFIX: "doc:", DOCUMENT_FORMATS: { PDF: "pdf", EPUB: "epub" },
       READ_MODES: { PAGED: "paged", SCROLL: "scroll" }, PROGRESS_KEY: "progress",
-      state: { page: 1, zoom: 1, mode: "paged" }, sessionPassword: "test-password",
+      epubAppearance, state: { page: 1, zoom: 1, mode: "paged" }, sessionPassword: "test-password",
       clamp: (value, min, max) => Math.max(min, Math.min(max, value)),
       getDocumentFormatFromFile: () => format,
       getLockConfig: () => ({ enabled: true }),
@@ -210,7 +211,7 @@ test("failed deletion preserves the current document and its progress", async ()
   const events = [];
   let fail = true;
   const context = vm.createContext({
-    state, DOCUMENT_FORMATS: { PDF: "pdf" },
+    state, shelfCovers: new Map(), DOCUMENT_FORMATS: { PDF: "pdf" },
     deleteStoredDocument: async () => {
       if (fail) throw new Error("Database transaction aborted");
       events.push("storage-deleted");
@@ -324,7 +325,7 @@ test("fallback restore loads the selected book's payload and its own page", asyn
     applyDocumentProgress: (id, fallback) => { assert.equal(id, record.id); context.state.page = fallback; },
     beginDocumentOpen: () => 1, DOCUMENT_FORMATS: { EPUB: "epub" },
     loadPdfFromRecord: async (value, _meta, page) => { opened = { value, page }; return true; },
-    touchStoredDocument: async () => {}, renderLibraryList: noop,
+    touchStoredDocument: async () => {}, renderLibraryList: noop, scheduleBookCover: noop, isDocumentOpenCurrent: () => true,
   });
   load(context, ["restoreLastDocument"]);
   await context.restoreLastDocument();

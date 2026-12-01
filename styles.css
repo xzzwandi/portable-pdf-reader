@@ -940,68 +940,6 @@ body.is-app-fullscreen .floating-fullscreen:not([hidden]) {
   -webkit-overflow-scrolling: touch;
 }
 
-.library-item {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 8px;
-  align-items: center;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: rgba(255, 253, 248, 0.72);
-  padding: 10px;
-}
-
-.library-item.active {
-  border-color: var(--accent);
-  box-shadow: inset 3px 0 0 var(--accent);
-}
-
-.library-open {
-  display: grid;
-  min-width: 0;
-  justify-items: start;
-  border: 0;
-  background: transparent;
-  padding: 0;
-  text-align: left;
-}
-
-.library-name {
-  width: 100%;
-  overflow: hidden;
-  color: var(--ink);
-  font-weight: 700;
-  line-height: 1.3;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.library-meta {
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.library-actions {
-  display: grid;
-  gap: 6px;
-}
-
-.library-export,
-.library-delete {
-  min-height: 36px;
-  padding: 0 10px;
-}
-
-.library-export {
-  border-color: rgba(36, 33, 29, 0.18);
-}
-
-.library-delete {
-  border-color: rgba(151, 64, 44, 0.36);
-  color: #97402c;
-}
-
 .library-empty {
   color: var(--muted);
   padding: 28px 12px 34px;
@@ -1335,3 +1273,88 @@ body.is-app-fullscreen .floating-fullscreen:not([hidden]) {
     background: rgba(36, 33, 29, 0.98);
   }
 }
+
+
+/* Reading controls share one thumb-reachable entry, with options for the open format. */
+.reader-tools-panel { border-radius: 18px 18px 12px 12px; }
+.reader-tools-body { gap: 11px; }
+.appearance-settings { display: grid; gap: 3px; }
+.appearance-row, .appearance-options, .reader-about > div { display: flex; align-items: center; }
+.appearance-row, .reader-about > div { justify-content: space-between; gap: 8px; }
+.appearance-row > span { font-size: 14px; font-weight: 600; }
+.appearance-options { gap: 3px; flex-wrap: wrap; justify-content: end; }
+.appearance-options button { min-width: 44px; border-color: transparent; background: transparent; border-radius: 7px; padding-inline: 12px; }
+.appearance-options button[aria-pressed="true"] { background: #e4eddf; color: #264d3a; border-color: #b0c5b4; }
+#epubSize { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
+#epubSmaller, #epubLarger { font-size: 19px; background: #f0f0e9; }
+.paper-options button::before { content: ""; display: inline-block; width: 10px; height: 10px; border: 1px solid #a5a69a; border-radius: 50%; margin-right: 5px; }
+.paper-options [data-paper="system"]::before { background: linear-gradient(90deg,#fff 50%,#56635a 50%); }
+.paper-options [data-paper="warm"]::before { background: #f5ead2; }
+.paper-options [data-paper="night"]::before { background: #202724; }
+.reader-about { border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+.reader-about summary { width: fit-content; min-height: 44px; padding: 12px 0 8px; cursor: pointer; }
+.reader-about button { font-size: 13px; }
+.reader-tools-grid { grid-template-columns: repeat(3, minmax(0,1fr)); }
+.epub-pane[data-paper="day"] :is(.epub-viewer, iframe) { background-color: #fffefa; }
+.epub-pane[data-paper="warm"] { background: #e9dfc9; }
+.epub-pane[data-paper="warm"] :is(.epub-viewer, iframe) { background-color: #f5ead2; }
+.epub-pane[data-paper="night"] { background: #141b18; }
+.epub-pane[data-paper="night"] :is(.epub-viewer, iframe), .epub-pane[data-paper="night"]::after { background-color: #202724; color: #dce2d7; }
+body.reading-night { --surface: #27302b; --ink: #e3e8df; --muted: #b6c3b9; --line: #48574c; --accent: #9acaaa; background: #19211d; color: var(--ink); }
+body.reading-night :is(.topbar,.reader,.controls,.reader-tools-panel) { background: #27302b; color: var(--ink); }
+body.reading-night :is(.topbar,.controls,.reader-tools-panel) button { background: #303c34; color: var(--ink); border-color: var(--line); }
+body.reading-night .appearance-options button[aria-pressed="true"], body.reading-night .mode-switch button.active { background: #bfd9bd; color: #183422; }
+body.reading-night .library-panel { --ink:#25382d; --muted:#56675b; --line:#ccd5c8; --accent:#28583e; color:var(--ink); }
+.library-overlay { justify-items: center; }
+.library-panel { --shelf-green:#28583e; width:min(540px,100%); grid-template-rows:auto auto minmax(0,1fr) auto; border-radius:18px; background:#faf8f0; color:#25382d; }
+.library-header,.library-heading,.library-header-actions,.library-meter { display:flex; align-items:center; }
+.library-header { grid-row:1; padding:10px 16px; gap:8px; border-color:#d6ddcf; }
+.library-heading { gap:10px; }
+.library-heading h2 { font-size:20px; }
+.library-seal { display:grid; place-items:center; height:33px; width:33px; background:var(--shelf-green); color:#fbf7e9; border-radius:8px 3px; font:22px/1 "Songti SC",SimSun,serif; }
+.library-header-actions { gap:2px; }
+.library-header-actions button, .library-more { min-height:44px; min-width:44px; color:var(--shelf-green); background:transparent; border:0; padding:0 8px; }
+.library-search { grid-row:2; display:flex; align-items:center; gap:10px; padding:10px 17px 0; font-size:14px; }
+.library-search input { flex:1; min-width:0; min-height:44px; border:1px solid #bacabb; border-radius:8px; padding:8px 12px; font-size:16px; color:#25382d; background:#fffef9; }
+.library-list { grid-row:3; display:flex; flex-direction:column; align-items:stretch; gap:0; padding:16px; }
+.library-empty { grid-row:4; padding:10px 18px 22px; }
+.library-list-heading { margin:16px 0 4px; font-size:14px; font-weight:650; color:#435746; }
+.library-list.is-searching .library-list-heading { order:-1; margin-top:0; }
+.library-item { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px; flex:none; border-top:1px solid #d4dcce; padding:8px 0; }
+.library-open { display:flex; align-items:center; gap:13px; min-width:0; min-height:60px; padding:0; text-align:start; background:transparent; border:0; color:#283a2d; }
+.library-open:active { transform:none; }
+.library-copy { min-width:0; display:grid; gap:3px; }
+.library-name { color:#283a2d; font-size:16px; font-weight:650; overflow-wrap:anywhere; }
+.library-meta,.library-file-info,.library-meter { font-size:12px; line-height:1.45; color:#526458; }
+.library-file-info { color:#59685e; }
+.library-recent-label,.library-resume { display:none; }
+.library-meter { gap:7px; font-variant-numeric:tabular-nums; }
+.library-meter progress { appearance:none; border:0; border-radius:4px; overflow:hidden; width:64px; height:4px; background:#cbd5c6; color:var(--shelf-green); }
+.library-meter progress::-webkit-progress-bar { background:#cbd5c6; }
+.library-meter progress::-webkit-progress-value { background:var(--shelf-green); }
+.library-meter progress::-moz-progress-bar { background:var(--shelf-green); }
+.book-cover { isolation:isolate; display:grid; justify-items:end; align-items:start; flex:none; width:47px; aspect-ratio:3/4; border-radius:2px 5px 5px 2px; overflow:hidden; position:relative; background:#345a4d; color:#f5efd9; box-shadow:inset 3px 0 #ffffff20,inset 5px 0 #151b171e; }
+.book-cover::after { content:""; position:absolute; z-index:-1; inset:0; background:repeating-radial-gradient(ellipse 105% 48% at 20% 112%, transparent 0 7px,#c4d5b85e 8px,transparent 9px 13px); }
+.book-cover[data-cloth="slate"] { background:#39586a; }
+.book-cover[data-cloth="clay"] { background:#85594c; }
+.book-cover[data-cloth="ochre"] { background:#75603b; }
+.book-cover-title { writing-mode:vertical-rl; font:500 12px/1.1 "Songti SC","SimSun",serif; letter-spacing:.08em; margin:6px; overflow:hidden; max-height:calc(100% - 12px); }
+.book-cover img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; background:#ecebdd; }
+.library-menu { position:relative; justify-self:end; }
+.library-more { display:grid; place-items:center; list-style:none; font-size:23px; cursor:pointer; border-radius:7px; }
+.library-more::-webkit-details-marker { display:none; }
+.library-menu[open] .library-more,.library-more:hover { background:#e3ebdf; }
+.library-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; }
+.library-menu[open] { grid-column:1/-1; display:flex; align-items:center; gap:6px; }
+.library-actions button { min-height:44px; font-size:14px; padding:0 12px; }
+.library-delete { color:#904537; }
+.library-list:not(.is-searching) [data-featured="true"] { padding:15px 10px 15px 15px; background:#eaf0e3; border:0; border-radius:12px; align-items:start; }
+.library-list:not(.is-searching) [data-featured="true"] .library-open { gap:17px; }
+.library-list:not(.is-searching) [data-featured="true"] .book-cover { width:clamp(72px,22vw,107px); }
+.library-list:not(.is-searching) [data-featured="true"] .book-cover-title { font-size:18px; margin:8px; }
+.library-list:not(.is-searching) [data-featured="true"] .library-name { font:600 clamp(21px,5vw,26px)/1.25 "Songti SC","SimSun",serif; }
+.library-list:not(.is-searching) [data-featured="true"] .library-recent-label { display:block; color:var(--shelf-green); font-size:12px; letter-spacing:.09em; }
+.library-list:not(.is-searching) [data-featured="true"] .library-resume { display:block; width:max-content; margin-top:4px; background:var(--shelf-green); color:#fffef3; padding:8px 12px; border-radius:7px; font-size:14px; }
+@media(max-width:380px){.appearance-options button {padding-inline:8px}.library-list {padding:11px}.library-list:not(.is-searching) [data-featured="true"] .library-open {gap:10px}.library-header{padding-inline:10px}}
+
+.reader-tools-overlay[data-format="epub"] { background: linear-gradient(to bottom, transparent 25%, rgba(26,37,30,.12) 65%, rgba(26,37,30,.28)); }

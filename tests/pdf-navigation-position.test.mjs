@@ -49,7 +49,7 @@ function setup(mode = "scroll", firstRender = null) {
     }),
   };
   context = vm.createContext({
-    console, clamp, AbortController,
+    console, clamp, AbortController, DOCUMENT_FORMATS: { PDF: "pdf" },
     state: { documentId: "doc:origin", format: "pdf", mode, zoom: 1.5,
       page: 10, scrollPage: 10, scrollOffsetRatio: 0.6, scrollTop: wrap.scrollTop },
     pdfDoc: { numPages: 1200 }, documentOpenToken: 4, renderToken: 7,

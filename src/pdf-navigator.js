@@ -1,4 +1,4 @@
-import { createPdfThumbnailCache } from "./pdf-thumbnails.js?v=122";
+import { createPdfThumbnailCache } from "./pdf-thumbnails.js?v=123";
 
 const THUMBNAIL_DELAY_MS = 100;
 const NEARBY_RADIUS = 50;
