@@ -126,7 +126,7 @@ test("a completed visible render retains its canvas through its own finally clea
     getScaledViewport: () => ({ width: 600, height: 800 }),
     shouldRenderContinuousDirectToTarget: () => true,
     ensureContinuousCanvas: (shell) => (shell.canvas ||= { width: 600, height: 800 }),
-    prepareCanvas: noop, noteSelfTestMetric: noop,
+    prepareCanvas: noop, notePdfMetric: noop,
     isCanvasLikelyBlank: () => false, scheduleContinuousHealthCheck: noop,
     releaseCanvasBitmap: noop,
   });

@@ -1,6 +1,6 @@
 import sodium from "./vendor/libsodium/libsodium-wrappers.mjs";
-import { createPdfTools } from "./src/pdf-tools.js?v=121";
-import { createPdfNavigator } from "./src/pdf-navigator.js?v=121";
+import { createPdfTools } from "./src/pdf-tools.js?v=122";
+import { createPdfNavigator } from "./src/pdf-navigator.js?v=122";
 import {
   AES_GCM_ENCRYPTION_VERSION,
   AES_GCM_IV_BYTES,
@@ -53,7 +53,7 @@ import {
   XCHACHA_NONCE_BYTES,
   XCHACHA_NONCE_PREFIX_BYTES,
   XCHACHA_TAG_BYTES,
-} from "./src/constants.js?v=121";
+} from "./src/constants.js?v=122";
 import {
   bytesToHex,
   createChunkAad,
@@ -83,28 +83,28 @@ import {
   withPayloadOnlyEncryptedBlob,
   withoutEncryptedPayloadLocation,
   withoutPlainRecordName,
-} from "./src/encryption.js?v=121";
+} from "./src/encryption.js?v=122";
 import {
   clamp,
   wait,
   waitForNextFrame,
-} from "./src/utils.js?v=121";
+} from "./src/utils.js?v=122";
 import {
   createEncryptedBackupBlob,
   parseEncryptedBackupFile,
-} from "./src/encrypted-backups.js?v=121";
+} from "./src/encrypted-backups.js?v=122";
 import {
   createExportBlob,
   releaseExportBlob,
   transferExportBlobCleanup,
-} from "./src/export-blobs.js?v=121";
+} from "./src/export-blobs.js?v=122";
 import {
   BlobDocumentSource,
   EncryptedDocumentSource,
   createPdfLoadingTaskFromSource,
   setPdfSourceDiagnosticHandler,
-  setPdfSourceMetricHandler,
-} from "./src/pdf-sources.js?v=121";
+  notePdfMetric,
+} from "./src/pdf-sources.js?v=122";
 
 const els = {
   canvas: document.querySelector("#pdfCanvas"),
@@ -238,7 +238,7 @@ let scrollTrackingSuppressionDepth = 0;
 let statusTimer = null;
 const RECENT_DIAGNOSTIC_EVENT_LIMIT = 120;
 const DIAGNOSTIC_STRING_LIMIT = 4000;
-const RUNTIME_LOG_KEY = "portable-pdf-reader-runtime-log";
+const RUNTIME_LOG_KEY = `${DB_NAME}-runtime-log`;
 const RUNTIME_LOG_LIMIT = 500;
 const RUNTIME_LOG_FLUSH_DELAY_MS = 650;
 const recentDiagnosticEvents = [];
@@ -1774,7 +1774,12 @@ function stripStoredPlainFileNames() {
   }
 }
 
+function isLibraryUnlocked() {
+  return els.lockOverlay.hidden && (!getLockConfig() || Boolean(sessionPassword));
+}
+
 function openDatabase() {
+  if (!isLibraryUnlocked()) return Promise.reject(new Error("请先解锁书架。"));
   if (!("indexedDB" in window)) {
     return Promise.reject(new Error("这个浏览器不支持本地数据库。"));
   }
@@ -1798,7 +1803,14 @@ function openDatabase() {
       }
     };
 
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      if (isLibraryUnlocked()) {
+        resolve(request.result);
+      } else {
+        request.result.close();
+        reject(new Error("请先解锁书架。"));
+      }
+    };
     request.onerror = () => reject(request.error || new Error("数据库打开失败。"));
   });
 }
@@ -1916,86 +1928,14 @@ function createDocumentChunkStorageId(documentId = "") {
   return `${documentId}|${Date.now().toString(36)}|${Math.random().toString(36).slice(2)}`;
 }
 
-async function deleteDocumentChunksFromStore(chunksStore, documentId) {
-  if (!documentId) {
-    return;
-  }
-
-  const index = chunksStore.index("documentId");
-  await new Promise((resolve, reject) => {
-    const request = index.openKeyCursor(IDBKeyRange.only(documentId));
-
-    request.onerror = () => reject(request.error || new Error("Chunk store request failed."));
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) {
-        resolve();
-        return;
-      }
-
-      chunksStore.delete(cursor.primaryKey);
-      cursor.continue();
-    };
-  });
-}
-
-async function deleteStoredDocumentChunks(documentId) {
-  return withChunkStore("readwrite", (chunksStore) =>
-    deleteDocumentChunksFromStore(chunksStore, documentId),
-  );
+function documentChunkRange(storageId) {
+  return IDBKeyRange.bound([storageId, 0], [storageId, Number.MAX_SAFE_INTEGER]);
 }
 
 async function deleteStoredDocumentChunksByStorageId(storageId) {
-  if (!storageId) {
-    return;
+  if (storageId) {
+    await withChunkStore("readwrite", (store) => store.delete(documentChunkRange(storageId)));
   }
-
-  return withChunkStore("readwrite", (chunksStore) =>
-    new Promise((resolve, reject) => {
-      const range = IDBKeyRange.bound(
-        [storageId, 0],
-        [storageId, Number.MAX_SAFE_INTEGER],
-      );
-      const request = chunksStore.openKeyCursor(range);
-
-      request.onerror = () => reject(request.error || new Error("Chunk store request failed."));
-      request.onsuccess = () => {
-        const cursor = request.result;
-
-        if (!cursor) {
-          resolve();
-          return;
-        }
-
-        chunksStore.delete(cursor.primaryKey);
-        cursor.continue();
-      };
-    }),
-  );
-}
-
-async function deleteStoredDocumentChunksExcept(documentId, keptStorageId) {
-  if (!documentId) {
-    return;
-  }
-
-  return withChunkStore("readwrite", (chunksStore) => {
-    const index = chunksStore.index("documentId");
-    const request = index.openKeyCursor(IDBKeyRange.only(documentId));
-
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) {
-        return;
-      }
-
-      const primaryKey = Array.isArray(cursor.primaryKey) ? cursor.primaryKey : [];
-      if (!keptStorageId || primaryKey[0] !== keptStorageId) {
-        chunksStore.delete(cursor.primaryKey);
-      }
-      cursor.continue();
-    };
-  });
 }
 
 async function putStoredDocumentChunks(chunks) {
@@ -2108,35 +2048,10 @@ async function readStoredDocumentChunkBytes(record, chunkIndex) {
 }
 
 async function countStoredDocumentChunks(record = {}) {
-  if (!isEncryptedRecordStoredInChunks(record)) {
-    return 0;
-  }
-
-  const storageId = record.encryptedChunkStorage.storageId;
-
-  return withChunkStore("readonly", (chunksStore) => {
-    const index = chunksStore.index("documentId");
-
-    return new Promise((resolve, reject) => {
-      let count = 0;
-      const request = index.openKeyCursor(IDBKeyRange.only(record.id));
-
-      request.onerror = () => reject(request.error || new Error("Chunk store request failed."));
-      request.onsuccess = () => {
-        const cursor = request.result;
-        if (!cursor) {
-          resolve(count);
-          return;
-        }
-
-        const primaryKey = Array.isArray(cursor.primaryKey) ? cursor.primaryKey : [];
-        if (primaryKey[0] === storageId) {
-          count += 1;
-        }
-        cursor.continue();
-      };
-    });
-  });
+  if (!isEncryptedRecordStoredInChunks(record)) return 0;
+  return withChunkStore("readonly", (store) =>
+    requestToPromise(store.count(documentChunkRange(record.encryptedChunkStorage.storageId))),
+  );
 }
 
 async function materializeStoredRecordBlob(record = {}) {
@@ -2290,11 +2205,11 @@ async function ensureEncryptedRecordStoredInChunks(record, reason = "open") {
 
 async function prepareDocumentRecordForStorage(record) {
   if (!record || typeof record !== "object") {
-    return { chunkSource: null, cleanupStorageId: "", replaceChunks: false, storageRecord: record };
+    return { chunkSource: null, cleanupStorageId: "", storageRecord: record };
   }
 
   if (!isRecordEncrypted(record)) {
-    return { chunkSource: null, cleanupStorageId: "", replaceChunks: true, storageRecord: record };
+    return { chunkSource: null, cleanupStorageId: "", storageRecord: record };
   }
 
   if (isEncryptedRecordStoredInChunks(record) && !(record.blob instanceof Blob)) {
@@ -2306,13 +2221,12 @@ async function prepareDocumentRecordForStorage(record) {
       cleanupStorageId: preparedChunkStorage
         ? storageRecord.encryptedChunkStorage.storageId
         : "",
-      replaceChunks: preparedChunkStorage,
       storageRecord,
     };
   }
 
   if (!(record.blob instanceof Blob)) {
-    return { chunkSource: null, cleanupStorageId: "", replaceChunks: false, storageRecord: record };
+    return { chunkSource: null, cleanupStorageId: "", storageRecord: record };
   }
 
   const payloadOffset = getEncryptedPayloadOffset(record);
@@ -2350,7 +2264,6 @@ async function prepareDocumentRecordForStorage(record) {
       updatedAt: now,
     },
     cleanupStorageId: storageId,
-    replaceChunks: true,
     storageRecord,
   };
 }
@@ -2550,51 +2463,60 @@ async function getStoredDocument(documentId) {
   return reviveStoredDocumentRecord(record);
 }
 
-async function putStoredDocument(record) {
-  const {
-    chunkSource,
-    cleanupStorageId,
-    replaceChunks,
-    storageRecord,
-  } = await prepareDocumentRecordForStorage(record);
-  let result;
-
+// IndexedDB serializes overlapping write transactions across tabs. Only retire the
+// generation that this transaction replaced, or its own unused staged chunks.
+async function commitStoredDocument(id, record, { keepExisting = false, damagedStorageId = "", stagedId = "" } = {}) {
+  const db = await openDatabase();
   try {
-    if (chunkSource) {
-      await putStoredDocumentChunksFromBlob(chunkSource);
-    }
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction([STORE_NAME, METADATA_STORE_NAME, CHUNK_STORE_NAME], "readwrite");
+      const documents = tx.objectStore(STORE_NAME);
+      const metadata = tx.objectStore(METADATA_STORE_NAME);
+      const chunks = tx.objectStore(CHUNK_STORE_NAME);
+      const read = documents.get(id);
+      let result;
+      tx.oncomplete = () => resolve(result);
+      tx.onabort = () => reject(tx.error || new Error("书架事务中断。"));
+      read.onsuccess = () => {
+        const previous = read.result;
+        const oldId = previous?.encryptedChunkStorage?.storageId;
+        if (keepExisting && hasStoredDocumentPayload(previous) && (!damagedStorageId || oldId !== damagedStorageId)) {
+          if (stagedId && stagedId !== oldId) chunks.delete(documentChunkRange(stagedId));
+          result = { record: previous, inserted: false };
+          return;
+        }
+        if (record) {
+          documents.put(record);
+          const summary = createLibraryMetadataRecord(record);
+          if (summary) metadata.put(summary);
+        } else {
+          documents.delete(id);
+          metadata.delete(id);
+        }
+        if (oldId && oldId !== record?.encryptedChunkStorage?.storageId) {
+          chunks.delete(documentChunkRange(oldId));
+        }
+        result = { record, inserted: !previous };
+      };
+    });
+  } finally {
+    db.close();
+  }
+}
 
-    result = await withStore("readwrite", (store) => requestToPromise(store.put(storageRecord)));
+async function putStoredDocument(record, options = {}) {
+  const { chunkSource, cleanupStorageId, storageRecord } = await prepareDocumentRecordForStorage(record);
+  try {
+    if (chunkSource) await putStoredDocumentChunksFromBlob(chunkSource);
+    return await commitStoredDocument(storageRecord.id, storageRecord, { ...options, stagedId: cleanupStorageId });
   } catch (error) {
-    if (cleanupStorageId) {
-      await deleteStoredDocumentChunksByStorageId(cleanupStorageId).catch(() => {});
-    }
+    if (cleanupStorageId) await deleteStoredDocumentChunksByStorageId(cleanupStorageId).catch(() => {});
     throw error;
   }
-
-  await putLibraryMetadataForRecord(storageRecord).catch((error) => {
-    console.warn(error);
-    recordDiagnosticEvent("library-metadata-write-error", {
-      documentId: storageRecord?.id || "",
-      error: summarizeError(error),
-    });
-  });
-
-  if (replaceChunks) {
-    await deleteStoredDocumentChunksExcept(
-      storageRecord.id,
-      storageRecord.encryptedChunkStorage?.storageId || "",
-    ).catch((error) => console.warn(error));
-  }
-
-  return result;
 }
 
 async function deleteStoredDocument(documentId) {
-  const result = await withStore("readwrite", (store) => requestToPromise(store.delete(documentId)));
-  await deleteStoredDocumentChunks(documentId).catch((error) => console.warn(error));
-  await deleteLibraryMetadata(documentId).catch((error) => console.warn(error));
-  return result;
+  await commitStoredDocument(documentId, null);
 }
 
 async function getAllStoredRecords() {
@@ -2671,18 +2593,6 @@ async function readLibraryMetadataRecords() {
   return records.sort((a, b) => (b.lastOpenedAt || b.updatedAt || 0) - (a.lastOpenedAt || a.updatedAt || 0));
 }
 
-async function putLibraryMetadataRecords(records = []) {
-  const metadataRecords = records.map(createLibraryMetadataRecord).filter(Boolean);
-
-  if (!metadataRecords.length) {
-    return [];
-  }
-
-  return withMetadataStore("readwrite", (store) =>
-    Promise.all(metadataRecords.map((metadata) => requestToPromise(store.put(metadata)))),
-  );
-}
-
 async function replaceLibraryMetadataRecords(records = []) {
   const metadataRecords = records.map(createLibraryMetadataRecord).filter(Boolean);
 
@@ -2695,18 +2605,6 @@ async function replaceLibraryMetadataRecords(records = []) {
 
     return Promise.all(requests);
   });
-}
-
-async function putLibraryMetadataForRecord(record = {}) {
-  return putLibraryMetadataRecords([record]);
-}
-
-async function deleteLibraryMetadata(documentId) {
-  if (!documentId) {
-    return;
-  }
-
-  return withMetadataStore("readwrite", (store) => requestToPromise(store.delete(documentId)));
 }
 
 async function migrateLegacyDocument() {
@@ -2788,8 +2686,13 @@ async function saveDocumentFile(file) {
   const id = createDocumentId(file.name || fallbackName, file.size, file.lastModified || 0);
   const existing = await getStoredDocument(id).catch(() => null);
 
+  let damagedStorageId = "";
   if (hasStoredDocumentPayload(existing)) {
-    return existing;
+    if (!isEncryptedRecordStoredInChunks(existing) ||
+        await countStoredDocumentChunks(existing) === existing.encryptedChunkStorage.chunkCount) {
+      return existing;
+    }
+    damagedStorageId = existing.encryptedChunkStorage.storageId;
   }
 
   const blob = file.slice(0, file.size, file.type || type);
@@ -2805,30 +2708,22 @@ async function saveDocumentFile(file) {
     blob,
   };
 
-  if (getLockConfig() && sessionPassword) {
+  if (getLockConfig()) {
+    if (!sessionPassword) throw new Error("请先解锁书架。");
     record = await encryptDocumentRecord(record, sessionPassword);
   }
 
-  await putStoredDocument(record);
-
-  deleteDocumentProgress(id);
-
-  return record;
+  const saved = await putStoredDocument(record, { keepExisting: true, damagedStorageId });
+  if (saved.inserted) deleteDocumentProgress(id);
+  return reviveStoredDocumentRecord(saved.record);
 }
 
-async function touchStoredDocument(documentId, replacementRecord = null) {
-  const record =
-    replacementRecord?.id === documentId
-      ? replacementRecord
-      : await getStoredDocument(documentId).catch(() => null);
-
-  if (!hasStoredDocumentPayload(record)) {
-    return;
-  }
-
-  await putLibraryMetadataForRecord({
-    ...record,
-    lastOpenedAt: Date.now(),
+async function touchStoredDocument(documentId) {
+  await withMetadataStore("readwrite", (store) => {
+    const request = store.get(documentId);
+    request.onsuccess = () => {
+      if (request.result) store.put({ ...request.result, lastOpenedAt: Date.now() });
+    };
   });
 }
 
@@ -5451,7 +5346,7 @@ async function renderContinuousPageInternal(targetPage, shell, token, runId, doc
       : document.createElement("canvas");
     const context = prepareCanvas(renderCanvas, viewport);
 
-    noteSelfTestMetric("continuousPageRenders");
+    notePdfMetric("continuousPageRenders");
     task = page.render({
       canvasContext: context,
       viewport,
@@ -5783,6 +5678,28 @@ function getAdjacentEpubSection(direction) {
   return findLinearEpubSection(currentIndex + step, step);
 }
 
+function captureEpubDocumentGuard() {
+  const book = epubBook;
+  const token = documentOpenToken;
+  return () => book === epubBook && isDocumentOpenCurrent(token);
+}
+
+async function waitForEpubOperation(start, rendition = null) {
+  let timeout;
+  let onError;
+  const failure = new Promise((_, reject) => {
+    onError = reject;
+    rendition?.on("displayerror", onError);
+    timeout = window.setTimeout(() => reject(new Error("EPUB 排版超时。")), 30_000);
+  });
+  try {
+    return await Promise.race([failure, start()]);
+  } finally {
+    window.clearTimeout(timeout);
+    rendition?.off("displayerror", onError);
+  }
+}
+
 function getEpubDisplayTarget(section) {
   if (!section) {
     return undefined;
@@ -5814,58 +5731,41 @@ function getEpubViewForSection(section) {
   return getEpubVisibleViews().find((view) => view?.section?.index === targetIndex) || null;
 }
 
-function scrollToEpubSection(section, edge = "top") {
+function scrollToEpubSection(section, fragment) {
   const manager = epubRendition?.manager;
-  const container = getEpubScrollContainer();
+  const container = manager?.container;
   const view = getEpubViewForSection(section);
+  if (!container || !view) return false;
 
-  if (!manager || !container || !view) {
-    return false;
+  let top = view.offset?.().top || 0;
+  if (fragment) {
+    let id = fragment.slice(1);
+    try { id = decodeURIComponent(id); } catch { /* Keep a literal percent sign. */ }
+    const doc = view.contents?.document;
+    const anchor = doc?.getElementById(id) || doc?.getElementsByName(id)[0];
+    if (!anchor || !view.iframe) return false;
+    top = container.scrollTop + view.iframe.getBoundingClientRect().top +
+      anchor.getBoundingClientRect().top - container.getBoundingClientRect().top;
   }
-
-  const offset = view.offset?.();
-  const viewHeight = typeof view.height === "function" ? view.height() : 0;
-  const top =
-    edge === "bottom"
-      ? Math.max(0, (offset?.top || 0) + viewHeight - container.clientHeight)
-      : offset?.top || 0;
   const targetTop = clamp(Math.round(top), 0, getEpubMaxScrollTop());
-
-  if (typeof manager.scrollTo === "function") {
-    manager.scrollTo(0, targetTop, true);
-  } else {
-    container.scrollTop = targetTop;
-  }
-
-  manager.scrollTop = targetTop;
+  manager.scrollTo(0, targetTop, true);
+  manager.scrollTop = container.scrollTop;
   return true;
 }
 
-async function displayEpubSection(section) {
-  const displayTask = Promise.resolve(epubRendition.display(getEpubDisplayTarget(section)))
-    .then(() => true)
-    .catch((error) => {
-      console.warn(error);
-      return false;
-    });
-  const displayed = await Promise.race([displayTask, waitForEpubSectionCurrent(section, 4200)]);
-
-  if (!displayed && !isEpubSectionCurrent(section)) {
-    return false;
-  }
-
-  await waitForNextFrame();
+async function displayEpubSection(section, fragment = "") {
+  const rendition = epubRendition;
+  const isCurrent = captureEpubDocumentGuard();
+  const target = fragment ? section.href + fragment : getEpubDisplayTarget(section);
+  await waitForEpubOperation(() => rendition.display(target), rendition);
   await waitForNextFrame();
   await waitForEpubImageRepairs();
+  if (!isCurrent()) return false;
   await repairVisibleEpubImages(section, { attempts: 2 });
-
-  if (!isEpubPaged() && scrollToEpubSection(section, "top")) {
-    await waitForNextFrame();
-    await repairVisibleEpubImages(section, { attempts: 1 });
-  }
-
+  if (!isCurrent()) return false;
+  if (!isEpubPaged() && !scrollToEpubSection(section, fragment)) return false;
   await waitForNextFrame();
-  return waitForEpubSectionCurrent(section);
+  return isCurrent() && waitForEpubSectionCurrent(section, isCurrent);
 }
 
 function updateEpubLocationFromRendition(fallbackSection = null, options = {}) {
@@ -5975,10 +5875,10 @@ function isEpubSectionCurrent(section) {
   return isEpubSectionVisible(section);
 }
 
-async function waitForEpubSectionCurrent(section, timeout = 1600) {
+async function waitForEpubSectionCurrent(section, isCurrent, timeout = 1600) {
   const startedAt = Date.now();
 
-  while (Date.now() - startedAt < timeout) {
+  while (isCurrent() && Date.now() - startedAt < timeout) {
     if (isEpubSectionCurrent(section)) {
       return true;
     }
@@ -5987,7 +5887,7 @@ async function waitForEpubSectionCurrent(section, timeout = 1600) {
     await wait(80);
   }
 
-  return isEpubSectionCurrent(section);
+  return isCurrent() && isEpubSectionCurrent(section);
 }
 
 function getPrimaryEpubView() {
@@ -6126,52 +6026,34 @@ function scrollElementToEdge(element, edge) {
   return Math.abs(afterTop - targetTop) <= 8 || Math.abs(afterTop - beforeTop) > 8;
 }
 
-async function setEpubScrollEdge(edge) {
+async function setEpubScrollEdge(edge, isCurrent) {
   const manager = epubRendition?.manager;
-
-  if (!manager) {
-    return false;
-  }
+  if (!manager) return false;
 
   getPrimaryEpubView()?.expand?.();
   manager.updateLayout?.();
   await waitForNextFrame();
   await waitForNextFrame();
+  if (!isCurrent()) return false;
 
-  if (await scrollEpubViewMarkerToEdge(edge)) {
-    await waitForNextFrame();
-    epubRendition.reportLocation?.();
-    updateEpubLocationFromRendition();
-    return true;
-  }
-
+  if (await scrollEpubViewMarkerToEdge(edge)) return true;
+  if (!isCurrent()) return false;
   for (const target of getEpubScrollTargets()) {
     if (scrollElementToEdge(target, edge)) {
       manager.scrollTop = target.scrollTop || 0;
-      await waitForNextFrame();
-      epubRendition.reportLocation?.();
-      updateEpubLocationFromRendition();
       return true;
     }
   }
-
   const container = getEpubScrollContainer();
   const primaryView = getPrimaryEpubView();
   const viewOffset = primaryView?.offset?.();
   const viewHeight = typeof primaryView?.height === "function" ? primaryView.height() : 0;
+  if (!container || !primaryView || viewHeight <= container.clientHeight) return false;
 
-  if (container && primaryView && viewHeight > container.clientHeight) {
-    const targetTop =
-      edge === "bottom" ? viewOffset.top + viewHeight - container.clientHeight : viewOffset.top || 0;
-    container.scrollTop = Math.max(0, Math.round(targetTop));
-    manager.scrollTop = container.scrollTop;
-    await waitForNextFrame();
-    epubRendition.reportLocation?.();
-    updateEpubLocationFromRendition();
-    return true;
-  }
-
-  return false;
+  const targetTop = edge === "bottom" ? viewOffset.top + viewHeight - container.clientHeight : viewOffset.top || 0;
+  container.scrollTop = Math.max(0, Math.round(targetTop));
+  manager.scrollTop = container.scrollTop;
+  return true;
 }
 
 function cancelContinuousScrollCorrection() {
@@ -7409,10 +7291,6 @@ function getEpubImageSource(element) {
     return "";
   }
 
-  if (element.getAttribute?.("data-portable-reader-generated-image") === "true") {
-    return element.getAttribute("data-portable-reader-image-src") || element.getAttribute("src") || "";
-  }
-
   if (element.tagName?.toLowerCase() === "image") {
     return getSvgImageHref(element);
   }
@@ -7447,22 +7325,6 @@ function getFirstSrcsetCandidate(value) {
     .find(Boolean);
 
   return firstCandidate || "";
-}
-
-async function resolveEpubImageSource(value, section) {
-  if (!value || value.startsWith("#")) {
-    return "";
-  }
-
-  if (isPreviewableImageSource(value)) {
-    return value;
-  }
-
-  if (isReplaceableEpubResource(value)) {
-    return createEpubResourceUrl(value, section);
-  }
-
-  return "";
 }
 
 function openBoundEpubImage(event) {
@@ -7585,15 +7447,13 @@ function ensureEpubImageStyles(documentElement) {
     }
 
     img[data-portable-reader-image],
-    svg[data-portable-reader-image],
-    img[data-portable-reader-generated-image] {
+    svg[data-portable-reader-image] {
       cursor: zoom-in !important;
       -webkit-tap-highlight-color: rgba(8, 127, 111, 0.18);
     }
 
     img[data-portable-reader-image],
-    svg[data-portable-reader-image],
-    img[data-portable-reader-generated-image] {
+    svg[data-portable-reader-image] {
       box-sizing: border-box !important;
       display: block !important;
       height: auto !important;
@@ -7606,34 +7466,6 @@ function ensureEpubImageStyles(documentElement) {
       position: relative !important;
       transform: translateX(-50%) !important;
       width: min(calc(100vw - 24px), 760px) !important;
-    }
-
-    figure[data-portable-reader-generated-block] {
-      box-sizing: border-box !important;
-      display: block !important;
-      left: 50% !important;
-      margin: 1.15rem 0 1.55rem !important;
-      max-width: none !important;
-      min-width: min(72vw, 300px) !important;
-      padding: 0 !important;
-      position: relative !important;
-      text-align: center !important;
-      transform: translateX(-50%) !important;
-      width: min(calc(100vw - 24px), 760px) !important;
-    }
-
-    figure[data-portable-reader-generated-block] > img {
-      left: auto !important;
-      margin: 0 auto !important;
-      max-height: none !important;
-      max-width: none !important;
-      position: static !important;
-      transform: none !important;
-      width: 100% !important;
-    }
-
-    [data-portable-reader-original-hidden] {
-      display: none !important;
     }
 
     [data-portable-reader-media-block] {
@@ -7680,15 +7512,6 @@ function isTinyEpubImage(width, height) {
   return Boolean(largestSide && largestSide <= 36);
 }
 
-function getElementMeasuredSize(element) {
-  const rect = element?.getBoundingClientRect?.();
-
-  return {
-    height: rect?.height || parsePositiveLength(element?.getAttribute?.("height")),
-    width: rect?.width || parsePositiveLength(element?.getAttribute?.("width")),
-  };
-}
-
 function getEpubNonMediaText(element) {
   if (!element) {
     return "";
@@ -7712,8 +7535,7 @@ function getEpubNonMediaText(element) {
       tagName === "source" ||
       tagName === "svg" ||
       tagName === "br" ||
-      tagName === "wbr" ||
-      node.getAttribute?.("data-portable-reader-generated-block") === "true"
+      tagName === "wbr"
     ) {
       return "";
     }
@@ -7783,175 +7605,6 @@ function applyExpandedEpubImageStyle(element, documentElement) {
   element.style.setProperty("margin", "1.15rem 0 1.55rem", "important");
 }
 
-function getEpubImageDisplayElement(element) {
-  if (!element) {
-    return null;
-  }
-
-  if (element.tagName?.toLowerCase() === "image") {
-    return element.ownerSVGElement || null;
-  }
-
-  return element.closest?.("picture") || element;
-}
-
-function getExistingGeneratedImageBlock(displayElement) {
-  const next = displayElement?.nextElementSibling;
-
-  if (next?.getAttribute?.("data-portable-reader-generated-block") === "true") {
-    return next;
-  }
-
-  return null;
-}
-
-function isEpubMediaOnlyContainer(element, documentElement) {
-  if (!element || element === documentElement.body || element === documentElement.documentElement) {
-    return false;
-  }
-
-  const nonMediaText = getEpubNonMediaText(element);
-  const mediaCount = element.querySelectorAll("img,picture,image,svg").length;
-
-  return mediaCount > 0 && !nonMediaText;
-}
-
-function getEpubImageHostElement(displayElement, documentElement) {
-  let host = displayElement;
-  let current = displayElement?.parentElement;
-  let depth = 0;
-
-  while (current && depth < 6) {
-    if (!isEpubMediaOnlyContainer(current, documentElement)) {
-      break;
-    }
-
-    host = current;
-    current = current.parentElement;
-    depth += 1;
-  }
-
-  return host;
-}
-
-function getEpubImagePlacementElement(hiddenElement, documentElement) {
-  const body = documentElement?.body;
-  let placement = hiddenElement;
-  let current = hiddenElement?.parentElement;
-  let depth = 0;
-
-  while (current && current !== body && depth < 8) {
-    const currentWidth = getElementMeasuredSize(current).width;
-    const pageWidth = getEpubDocumentWidth(documentElement, current);
-    const isNarrowWrapper = Boolean(currentWidth && pageWidth && currentWidth < pageWidth * 0.62);
-
-    if (!isEpubMediaOnlyContainer(current, documentElement) && !isNarrowWrapper) {
-      break;
-    }
-
-    placement = current;
-    current = current.parentElement;
-    depth += 1;
-  }
-
-  return placement || hiddenElement;
-}
-
-function hideOriginalEpubImageElement(element) {
-  if (!element) {
-    return;
-  }
-
-  element.setAttribute("data-portable-reader-original-hidden", "true");
-  element.setAttribute("aria-hidden", "true");
-  element.style.setProperty("display", "none", "important");
-}
-
-function isHiddenOriginalEpubImage(element) {
-  return element?.getAttribute?.("data-portable-reader-original-hidden") === "true";
-}
-
-function applyGeneratedImageBlockStyle(block, image, documentElement) {
-  const { minWidth, targetWidth } = getEpubImageTargetMetrics(documentElement, image);
-
-  block.style.setProperty("box-sizing", "border-box", "important");
-  block.style.setProperty("display", "block", "important");
-  block.style.setProperty("width", `${Math.round(targetWidth)}px`, "important");
-  block.style.setProperty("min-width", `${Math.round(minWidth)}px`, "important");
-  block.style.setProperty("max-width", "none", "important");
-  block.style.setProperty("position", "relative", "important");
-  block.style.setProperty("left", "50%", "important");
-  block.style.setProperty("transform", "translateX(-50%)", "important");
-  block.style.setProperty("margin", "1.15rem 0 1.55rem", "important");
-  block.style.setProperty("padding", "0", "important");
-  block.style.setProperty("text-align", "center", "important");
-
-  image.style.setProperty("box-sizing", "border-box", "important");
-  image.style.setProperty("display", "block", "important");
-  image.style.setProperty("width", "100%", "important");
-  image.style.setProperty("min-width", "0", "important");
-  image.style.setProperty("max-width", "none", "important");
-  image.style.setProperty("max-height", "none", "important");
-  image.style.setProperty("height", "auto", "important");
-  image.style.setProperty("object-fit", "contain", "important");
-  image.style.setProperty("position", "static", "important");
-  image.style.setProperty("left", "auto", "important");
-  image.style.setProperty("transform", "none", "important");
-  image.style.setProperty("margin", "0 auto", "important");
-}
-
-function shouldGenerateLargeImage(element) {
-  const naturalWidth = element.naturalWidth || parsePositiveLength(element.getAttribute?.("width"));
-  const naturalHeight = element.naturalHeight || parsePositiveLength(element.getAttribute?.("height"));
-  const measured = getElementMeasuredSize(element);
-
-  if (isTinyEpubImage(naturalWidth || measured.width, naturalHeight || measured.height)) {
-    return false;
-  }
-
-  return true;
-}
-
-function createGeneratedEpubImageBlock(element, source, documentElement, alt = "") {
-  const displayElement = getEpubImageDisplayElement(element);
-
-  if (!displayElement || !source || displayElement.getAttribute?.("data-portable-reader-generated-image") === "true") {
-    return false;
-  }
-
-  const hostElement = getEpubImageHostElement(displayElement, documentElement);
-  const placementElement = getEpubImagePlacementElement(hostElement, documentElement);
-  let block = getExistingGeneratedImageBlock(placementElement);
-  let image = block?.querySelector?.("img[data-portable-reader-generated-image]");
-
-  if (!block) {
-    block = documentElement.createElement("figure");
-    block.setAttribute("data-portable-reader-generated-block", "true");
-    image = documentElement.createElement("img");
-    image.setAttribute("data-portable-reader-generated-image", "true");
-    image.decoding = "async";
-    image.loading = "eager";
-    block.append(image);
-    placementElement.after(block);
-  }
-
-  image.src = source;
-  image.alt = alt || "EPUB 图片";
-  image.setAttribute("data-portable-reader-image", "true");
-  image.setAttribute("data-portable-reader-image-src", source);
-  image.setAttribute("data-portable-reader-image-alt", image.alt);
-  bindEpubImagePreview(image, source, image.alt);
-  applyGeneratedImageBlockStyle(block, image, documentElement);
-  block.setAttribute("data-portable-reader-image-src", source);
-  block.setAttribute("data-portable-reader-image-alt", image.alt);
-  bindEpubImagePreview(block, source, image.alt);
-
-  hideOriginalEpubImageElement(displayElement);
-  hideOriginalEpubImageElement(hostElement);
-
-  return true;
-}
-
 function waitForImageReady(image) {
   if (!image || image.complete) {
     return Promise.resolve();
@@ -7994,14 +7647,14 @@ function resizeEpubSvgImage(image, documentElement) {
   }
 
   const width =
-    parsePositiveLength(image.getAttribute("width")) ||
-    parsePositiveLength(svg.getAttribute("width")) ||
     svg.viewBox?.baseVal?.width ||
+    parsePositiveLength(svg.getAttribute("width")) ||
+    parsePositiveLength(image.getAttribute("width")) ||
     0;
   const height =
-    parsePositiveLength(image.getAttribute("height")) ||
-    parsePositiveLength(svg.getAttribute("height")) ||
     svg.viewBox?.baseVal?.height ||
+    parsePositiveLength(svg.getAttribute("height")) ||
+    parsePositiveLength(image.getAttribute("height")) ||
     0;
 
   if (isTinyEpubImage(width, height)) {
@@ -8027,11 +7680,7 @@ function markEpubImagesForExpansion(documentElement) {
 
   let changed = false;
 
-  for (const image of documentElement.querySelectorAll("img:not([data-portable-reader-generated-image])")) {
-    if (isHiddenOriginalEpubImage(image) || isHiddenOriginalEpubImage(image.closest?.("[data-portable-reader-original-hidden]"))) {
-      continue;
-    }
-
+  for (const image of documentElement.querySelectorAll("img")) {
     if (image.getAttribute("data-portable-reader-image") !== "true") {
       image.setAttribute("data-portable-reader-image", "true");
       changed = true;
@@ -8047,62 +7696,12 @@ function markEpubImagesForExpansion(documentElement) {
       continue;
     }
 
-    if (isHiddenOriginalEpubImage(svg) || isHiddenOriginalEpubImage(svg.closest?.("[data-portable-reader-original-hidden]"))) {
-      continue;
-    }
-
     if (svg.getAttribute("data-portable-reader-image") !== "true") {
       svg.setAttribute("data-portable-reader-image", "true");
       changed = true;
     }
 
     widenEpubImageAncestors(svg, documentElement);
-  }
-
-  return changed;
-}
-
-async function generateEpubLargeImageBlocks(section, documentElement) {
-  if (!documentElement) {
-    return false;
-  }
-
-  let changed = false;
-  const images = Array.from(documentElement.querySelectorAll("img:not([data-portable-reader-generated-image])"));
-  const svgImages = Array.from(documentElement.querySelectorAll("image"));
-
-  for (const image of images) {
-    if (isHiddenOriginalEpubImage(image) || isHiddenOriginalEpubImage(image.closest?.("[data-portable-reader-original-hidden]"))) {
-      continue;
-    }
-
-    if (!shouldGenerateLargeImage(image)) {
-      continue;
-    }
-
-    const source = await resolveEpubImageSource(getEpubImageSource(image), section);
-
-    if (source) {
-      changed = createGeneratedEpubImageBlock(image, source, documentElement, getEpubImageAlt(image)) || changed;
-    }
-  }
-
-  for (const image of svgImages) {
-    const svg = image.ownerSVGElement;
-
-    if (!svg || !shouldGenerateLargeImage(svg)) {
-      continue;
-    }
-
-    if (isHiddenOriginalEpubImage(svg) || isHiddenOriginalEpubImage(svg.closest?.("[data-portable-reader-original-hidden]"))) {
-      continue;
-    }
-
-    const source = await resolveEpubImageSource(getEpubImageSource(image), section);
-
-    if (source) {
-      changed = createGeneratedEpubImageBlock(image, source, documentElement, getEpubImageAlt(image)) || changed;
-    }
   }
 
   return changed;
@@ -8128,32 +7727,19 @@ function installEpubImageObserver(documentElement) {
 }
 
 async function prepareEpubImage(image, documentElement) {
-  if (
-    image.getAttribute("data-portable-reader-generated-image") === "true" ||
-    isHiddenOriginalEpubImage(image) ||
-    isHiddenOriginalEpubImage(image.closest?.("[data-portable-reader-original-hidden]"))
-  ) {
-    return false;
-  }
-
   const source = getEpubImageSource(image);
   bindEpubImagePreview(image, source, getEpubImageAlt(image));
   return resizeEpubImage(image, documentElement);
 }
 
 function prepareEpubSvgImage(image, documentElement) {
-  const svg = image.ownerSVGElement;
-
-  if (isHiddenOriginalEpubImage(svg) || isHiddenOriginalEpubImage(svg?.closest?.("[data-portable-reader-original-hidden]"))) {
-    return false;
-  }
-
   const source = getEpubImageSource(image);
   bindEpubImagePreview(image, source, getEpubImageAlt(image));
   return resizeEpubSvgImage(image, documentElement);
 }
 
 async function fixEpubImages(section, view) {
+  const rendition = epubRendition;
   const documentElement = view?.document || view?.iframe?.contentDocument;
 
   if (!documentElement) {
@@ -8189,12 +7775,12 @@ async function fixEpubImages(section, view) {
   bindEpubDocumentPreviewHandler(documentElement);
   installEpubImageObserver(documentElement);
   installEpubGestureNavigation(documentElement);
-  const generated = await generateEpubLargeImageBlocks(section, documentElement);
+  // Style the original media in place so CSS reflow never changes a book's CFI paths.
   markEpubImagesForExpansion(documentElement);
 
   const resized = await Promise.allSettled(
     [
-      ...Array.from(documentElement.querySelectorAll("img:not([data-portable-reader-generated-image])"), (image) =>
+      ...Array.from(documentElement.querySelectorAll("img"), (image) =>
         prepareEpubImage(image, documentElement),
       ),
       ...Array.from(documentElement.querySelectorAll("image"), (image) =>
@@ -8203,11 +7789,11 @@ async function fixEpubImages(section, view) {
     ],
   );
 
-  const changed = generated || resized.some((result) => result.status === "fulfilled" && result.value);
+  const changed = resized.some((result) => result.status === "fulfilled" && result.value);
 
-  if (changed) {
-    view?.expand?.();
-    epubRendition?.manager?.updateLayout?.();
+  if (changed && rendition === epubRendition && view?.iframe?.isConnected) {
+    view.expand?.();
+    rendition?.manager?.updateLayout?.();
   }
 
   return changed;
@@ -8276,7 +7862,6 @@ function isInteractiveEpubGestureTarget(target) {
         "[role='button']",
         "[contenteditable='true']",
         "[data-portable-reader-image]",
-        "[data-portable-reader-generated-block]",
       ].join(","),
     ),
   );
@@ -8409,10 +7994,11 @@ function installEpubContentImageHook() {
 }
 
 async function repairVisibleEpubImages(section = null, options = {}) {
+  const isCurrent = captureEpubDocumentGuard();
   const attempts = options.attempts || 1;
   let changed = false;
 
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
+  for (let attempt = 0; attempt < attempts && isCurrent(); attempt += 1) {
     const views = [];
     const sectionView = getEpubViewForSection(section);
     const primaryView = getPrimaryEpubView();
@@ -8432,6 +8018,7 @@ async function repairVisibleEpubImages(section = null, options = {}) {
     }
 
     for (const view of views) {
+      if (!isCurrent()) return false;
       changed = (await fixEpubImages(view.section || section, view)) || changed;
     }
 
@@ -8561,7 +8148,9 @@ function createEpubRendition() {
     if (rendition === epubRendition && isDocumentOpenCurrent(openToken)) updateEpubLocation(location);
   });
   epubRendition.on("rendered", (section, view) => {
-    trackEpubImageRepair(fixEpubImages(section, view));
+    if (rendition === epubRendition && isDocumentOpenCurrent(openToken)) {
+      trackEpubImageRepair(fixEpubImages(section, view));
+    }
   });
 
   return epubRendition;
@@ -8578,7 +8167,7 @@ async function setEpubReadMode(mode) {
   const displayMode = async (nextMode) => {
     state.epubMode = nextMode;
     rendition.flow(getEpubFlow(nextMode));
-    await rendition.display(anchor);
+    await waitForEpubOperation(() => rendition.display(anchor), rendition);
     if (!isCurrent()) return;
     updateEpubLocationFromRendition();
     saveReaderState();
@@ -8599,7 +8188,7 @@ async function setEpubReadMode(mode) {
   }
 }
 
-async function recreateEpubRenditionAt(section) {
+async function recreateEpubRenditionAt(section, fragment = "") {
   const oldRendition = epubRendition;
 
   epubRendition = null;
@@ -8612,7 +8201,7 @@ async function recreateEpubRenditionAt(section) {
   els.epubViewer.replaceChildren();
   createEpubRendition();
 
-  return displayEpubSection(section);
+  return displayEpubSection(section, fragment);
 }
 
 function getExactArrayBuffer(bytes) {
@@ -8643,6 +8232,7 @@ async function loadEpubFromSource(source, meta = {}, openToken = beginDocumentOp
   setEpubLoading(true, "正在排版 EPUB...");
   showStatus("正在打开 EPUB...", true);
 
+  let book;
   try {
     if (typeof window.ePub !== "function") {
       throw new Error("EPUB 引擎没有加载。");
@@ -8655,11 +8245,11 @@ async function loadEpubFromSource(source, meta = {}, openToken = beginDocumentOp
     }
 
     const buffer = getExactArrayBuffer(bytes);
-    const book = window.ePub(undefined, {
-      replacements: "blobUrl",
+    book = window.ePub(undefined, { replacements: "blobUrl" });
+    await waitForEpubOperation(async () => {
+      await book.open(buffer, "binary");
+      await book.ready;
     });
-    await book.open(buffer, "binary");
-    await book.ready;
 
     if (!isDocumentOpenCurrent(openToken)) {
       book.destroy?.();
@@ -8676,7 +8266,8 @@ async function loadEpubFromSource(source, meta = {}, openToken = beginDocumentOp
     epubLastKnownIndex = clamp(state.page - 1, 0, getEpubChapterTotal() - 1);
 
     updateControls();
-    await epubRendition.display(state.epubCfi || undefined);
+    const rendition = epubRendition;
+    await waitForEpubOperation(() => rendition.display(state.epubCfi || undefined), rendition);
 
     if (!isDocumentOpenCurrent(openToken)) {
       return false;
@@ -8698,6 +8289,9 @@ async function loadEpubFromSource(source, meta = {}, openToken = beginDocumentOp
     setEpubLoading(false);
     return true;
   } catch (error) {
+    if (book && book !== epubBook && book.spine) {
+      try { book.destroy(); } catch { /* A partially opened book may have no rendition. */ }
+    }
     if (!isDocumentOpenCurrent(openToken)) {
       return false;
     }
@@ -8705,6 +8299,7 @@ async function loadEpubFromSource(source, meta = {}, openToken = beginDocumentOp
     console.error(error);
     setEpubLoading(false);
     await closeCurrentDocument();
+    if (!isDocumentOpenCurrent(openToken)) return false;
     state.format = DOCUMENT_FORMATS.PDF;
     setReaderVisible(false);
     updateViewerMode();
@@ -8732,16 +8327,14 @@ async function navigateEpub(direction) {
     return;
   }
 
+  const isCurrent = captureEpubDocumentGuard();
   if (isEpubPaged()) {
     const rendition = epubRendition;
-    const openToken = documentOpenToken;
-    const isCurrent = () => rendition === epubRendition && isDocumentOpenCurrent(openToken);
     clearPendingEpubTarget();
     epubRecentTargetIndex = null;
     epubNavigationInProgress = true;
     try {
-      if (direction === "prev") await rendition.prev();
-      else await rendition.next();
+      await waitForEpubOperation(() => direction === "prev" ? rendition.prev() : rendition.next(), rendition);
       if (isCurrent()) {
         updateEpubLocationFromRendition();
         saveReaderState();
@@ -8772,11 +8365,9 @@ async function navigateEpub(direction) {
 
   try {
     let displayed = await displayEpubSection(targetSection);
-
-    if (!displayed) {
-      displayed = await recreateEpubRenditionAt(targetSection);
-    }
-
+    if (!isCurrent()) return;
+    if (!displayed) displayed = await recreateEpubRenditionAt(targetSection);
+    if (!isCurrent()) return;
     if (!displayed) {
       throw new Error("EPUB target section did not become current.");
     }
@@ -8789,12 +8380,15 @@ async function navigateEpub(direction) {
     epubRendition.reportLocation?.();
     saveReaderState();
   } catch (error) {
+    if (!isCurrent()) return;
     console.error(error);
     showStatus("EPUB 跳转失败。", true);
     clearPendingEpubTarget(targetSection);
   } finally {
-    window.setTimeout(() => clearPendingEpubTarget(targetSection), 700);
-    setEpubLoading(false);
+    if (isCurrent()) {
+      clearPendingEpubTarget(targetSection);
+      setEpubLoading(false);
+    }
   }
 }
 
@@ -8804,11 +8398,13 @@ async function jumpToEpubEdge(edge) {
   }
 
   const toBottom = edge === "bottom";
-
+  const isCurrent = captureEpubDocumentGuard();
   try {
-    const moved = await setEpubScrollEdge(edge);
-
+    const moved = await setEpubScrollEdge(edge, isCurrent);
+    await waitForNextFrame();
+    if (!isCurrent()) return;
     if (moved) {
+      epubRendition.reportLocation?.();
       updateEpubLocationFromRendition();
       saveReaderState();
       showStatus(toBottom ? "已滑到底部。" : "已滑到顶部。");
@@ -8817,6 +8413,7 @@ async function jumpToEpubEdge(edge) {
 
     showStatus(toBottom ? "当前章节已经到底部。" : "当前章节已经到顶部。");
   } catch (error) {
+    if (!isCurrent()) return;
     console.error(error);
     showStatus("EPUB 跳转失败，请再点一次。", true);
   }
@@ -8994,6 +8591,7 @@ async function loadPdfFromRecord(
 }
 
 async function openDocumentRecord(record, options = {}) {
+  if (!isLibraryUnlocked()) return false;
   if (!hasStoredDocumentPayload(record)) {
     showStatus("这个文件记录不可用。");
     return false;
@@ -9098,7 +8696,7 @@ async function openDocumentRecord(record, options = {}) {
       return false;
     }
 
-    await touchStoredDocument(record.id, record).catch(() => {});
+    await touchStoredDocument(record.id).catch(() => {});
     if (deferredScrollRestore) {
       scheduleDeferredPdfScrollRestore(record.id, openToken, deferredScrollRestore);
     } else {
@@ -9135,6 +8733,7 @@ async function openDocumentRecord(record, options = {}) {
 }
 
 async function openDocumentFromLibrary(documentId) {
+  if (!isLibraryUnlocked()) return false;
   const requestId = (libraryOpenRequestId += 1);
   const cachedRecord = libraryRecordCache.get(documentId);
   showStatus(`正在打开 ${getRecordOpeningLabel(cachedRecord)}...`, true);
@@ -9231,10 +8830,6 @@ function hideEncryptionMigrationPrompt() {
 }
 
 async function maybePromptLibraryEncryption() {
-  if (getSelfTestMode()) {
-    return;
-  }
-
   if (!getLockConfig() || encryptionPromptDismissed || encryptionMigrationInProgress) {
     return;
   }
@@ -9333,6 +8928,7 @@ async function handleEncryptionMigrationSubmit(event) {
 }
 
 async function openTemporaryDocument(file) {
+  if (!isLibraryUnlocked()) return false;
   persistReaderPositionNow();
   const openToken = beginDocumentOpen();
   await closeCurrentDocument();
@@ -9361,6 +8957,7 @@ async function openTemporaryDocument(file) {
 }
 
 async function handleFileSelection(file) {
+  if (!isLibraryUnlocked()) return false;
   recordDiagnosticEvent("handle-file-selection-start", {
     encryptedBackup: isEncryptedBackupFile(file),
     file: summarizeFile(file),
@@ -9506,11 +9103,12 @@ async function restoreLastDocument() {
   updateControls();
 
   try {
-    let record = state.documentId ? await getStoredDocument(state.documentId) : null;
+    const lastId = state.documentId;
+    let record = await getStoredDocument(lastId);
 
     if (!hasStoredDocumentPayload(record)) {
       const documents = await readLibraryDocuments();
-      record = documents[0] || null;
+      record = await getStoredDocument(documents[0]?.id);
     }
 
     if (!hasStoredDocumentPayload(record)) {
@@ -9523,7 +9121,7 @@ async function restoreLastDocument() {
     state.documentId = record.id;
     state.format = getDocumentFormat(record);
     state.fileName = await getRecordDisplayName(record);
-    applyDocumentProgress(record.id, state.page || 1);
+    applyDocumentProgress(record.id, record.id === lastId ? state.page || 1 : 1);
     showStatus("正在恢复上次阅读...", true);
     const openToken = beginDocumentOpen();
     let opened = true;
@@ -9541,7 +9139,7 @@ async function restoreLastDocument() {
     }
 
     if (opened) {
-      await touchStoredDocument(record.id, record).catch(() => {});
+      await touchStoredDocument(record.id).catch(() => {});
     }
     renderLibraryList();
   } catch (error) {
@@ -9614,6 +9212,7 @@ function closeLibrary() {
 }
 
 async function openLibrary() {
+  if (!isLibraryUnlocked()) return;
   if (!els.encryptionOverlay.hidden) {
     return;
   }
@@ -9890,63 +9489,39 @@ async function jumpToEpubTocEntry(entry) {
 
   closeToc();
   setEpubLoading(true, "正在打开章节...");
-  let targetSection = null;
-
+  const isCurrent = captureEpubDocumentGuard();
+  const section = Number.isInteger(entry.sectionIndex) && entry.sectionIndex >= 0
+    ? getEpubSectionAt(entry.sectionIndex) : findEpubSectionByHref(entry.href);
   try {
-    const section =
-      Number.isFinite(entry.sectionIndex) && entry.sectionIndex >= 0
-        ? getEpubSectionAt(entry.sectionIndex)
-        : findEpubSectionByHref(entry.href);
-    let displayed = false;
-    targetSection = section;
-
-    if (isEpubPaged() && section) {
-      const fragmentIndex = entry.href?.indexOf("#") ?? -1;
-      const target = fragmentIndex >= 0 ? section.href + entry.href.slice(fragmentIndex) : getEpubDisplayTarget(section);
-      setPendingEpubTarget(section);
-      await epubRendition.display(target);
-      displayed = true;
-    } else if (section) {
-      setPendingEpubTarget(section);
-      displayed = await displayEpubSection(section);
-
-      if (!displayed) {
-        displayed = await recreateEpubRenditionAt(section);
-      }
-    } else if (entry.href) {
-      try {
-        await epubRendition.display(entry.href);
-        await waitForNextFrame();
-        await waitForNextFrame();
-        await repairVisibleEpubImages(section, { attempts: 3 });
-        displayed = true;
-      } catch {
-        displayed = false;
-      }
-    }
-
-    if (!displayed) {
-      throw new Error("Cannot resolve EPUB TOC entry.");
-    }
-
-    if (!updateEpubLocationFromRendition(section, { preferFallback: Boolean(section) }) && section) {
-      setEpubLocationFromSection(section);
-    }
-
     if (section) {
-      rememberRecentEpubTarget(section);
+      const hash = entry.href?.indexOf("#") ?? -1;
+      const fragment = hash >= 0 ? entry.href.slice(hash) : "";
+      setPendingEpubTarget(section);
+      let displayed = await displayEpubSection(section, fragment);
+      if (!isCurrent()) return;
+      if (!displayed) displayed = await recreateEpubRenditionAt(section, fragment);
+      if (!isCurrent()) return;
+      if (!displayed) throw new Error("Cannot resolve EPUB TOC entry.");
+    } else {
+      if (!entry.href) throw new Error("Missing EPUB TOC target.");
+      const rendition = epubRendition;
+      await waitForEpubOperation(() => rendition.display(entry.href), rendition);
+      if (!isCurrent()) return;
     }
+    updateEpubLocationFromRendition(section, { preferFallback: Boolean(section) });
+    if (section) rememberRecentEpubTarget(section);
     epubRendition.reportLocation?.();
     saveReaderState();
     showStatus("已打开章节。");
   } catch (error) {
+    if (!isCurrent()) return;
     console.warn(error);
     showStatus("章节跳转失败。", true);
   } finally {
-    if (targetSection) {
-      window.setTimeout(() => clearPendingEpubTarget(targetSection), 700);
+    if (isCurrent()) {
+      clearPendingEpubTarget(section);
+      setEpubLoading(false);
     }
-    setEpubLoading(false);
   }
 }
 
@@ -10174,6 +9749,7 @@ async function deleteDocumentFromLibrary(documentId) {
 }
 
 async function renderLibraryList(options = {}) {
+  if (!isLibraryUnlocked()) return;
   if (els.libraryOverlay.hidden && options.force !== true) {
     libraryListDirty = true;
     recordDiagnosticEvent("library-render-deferred", {
@@ -10300,6 +9876,7 @@ async function renderLibraryList(options = {}) {
 }
 
 async function handleLibraryListClick(event) {
+  if (!isLibraryUnlocked()) return;
   const button = event.target?.closest?.("button[data-library-action]");
 
   if (!button || !els.libraryList.contains(button)) {
@@ -10392,6 +9969,7 @@ function restoreReaderPositionAfterResume() {
 }
 
 function openFilePicker() {
+  if (!isLibraryUnlocked()) return;
   recordDiagnosticEvent("open-file-picker", {
     blocked:
       !els.lockOverlay.hidden ||
@@ -10437,6 +10015,9 @@ function canTurnPdfPageWithSwipe(target) {
 }
 
 function wireEvents() {
+  window.addEventListener("storage", (event) => {
+    if (event.key === LOCK_KEY && getLockConfig()) lockReader();
+  });
   // A fresh action after cancelling navigation owns the view immediately.
   for (const type of ["pointerdown", "touchstart", "wheel", "keydown"]) {
     document.querySelector(".app-shell").addEventListener(type, () => cancelPdfNavigationForInput(), { capture: true, passive: true });
@@ -10849,922 +10430,9 @@ function wireEvents() {
   installEpubGestureNavigation(els.epubPane);
 }
 
-function noteSelfTestMetric(name) {
-  if (!getSelfTestMode()) {
-    return;
-  }
-
-  window.__portableReaderSelfTestMetrics ||= {};
-  window.__portableReaderSelfTestMetrics[name] =
-    (window.__portableReaderSelfTestMetrics[name] || 0) + 1;
-}
-
-setPdfSourceMetricHandler(noteSelfTestMetric);
 setPdfSourceDiagnosticHandler((type, detail = {}) => {
   recordDiagnosticEvent(`pdf-source:${type}`, detail);
 });
-
-function createSelfTestPdfBytes(label, pageCount = 3, fillerBytes = 0, blankPages = [], pageSizes = []) {
-  const encoder = new TextEncoder();
-  const safeLabel = String(label).replace(/[()\\]/g, "\\$&");
-  const objects = [];
-  const fontObjectId = 3;
-  const pageObjectIds = [];
-
-  objects[1] = "<< /Type /Catalog /Pages 2 0 R >>";
-  objects[fontObjectId] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
-
-  for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
-    const pageObjectId = 4 + pageIndex * 2;
-    const contentObjectId = pageObjectId + 1;
-    const height = pageSizes[pageIndex % pageSizes.length] || 180;
-    const content = blankPages.includes(pageIndex + 1) ? "" : pageSizes.length
-      ? Array.from({ length: Math.max(1, Math.floor(height / 90)) }, (_, line) =>
-          `0 0 0 rg 24 ${height - 70 - line * 90} 250 7 re f BT /F1 16 Tf 24 ${height - 45 - line * 90} Td (${safeLabel} page ${pageIndex + 1} line ${line + 1}) Tj ET`).join("\n")
-      : `0 0 0 rg 36 82 220 12 re f BT /F1 22 Tf 36 120 Td (${safeLabel} page ${pageIndex + 1}) Tj ET`;
-
-    pageObjectIds.push(pageObjectId);
-    objects[pageObjectId] =
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 ${height}] ` +
-      `/Resources << /Font << /F1 ${fontObjectId} 0 R >> >> /Contents ${contentObjectId} 0 R >>`;
-    objects[contentObjectId] = `<< /Length ${encoder.encode(content).length} >>\nstream\n${content}\nendstream`;
-  }
-
-  if (fillerBytes > 0) {
-    const filler = "0".repeat(Math.max(0, Math.floor(fillerBytes)));
-    objects[objects.length] = `<< /Length ${filler.length} >>\nstream\n${filler}\nendstream`;
-  }
-
-  objects[2] = `<< /Type /Pages /Kids [${pageObjectIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageCount} >>`;
-
-  let pdf = "%PDF-1.4\n";
-  const offsets = [0];
-
-  for (let objectId = 1; objectId < objects.length; objectId += 1) {
-    offsets[objectId] = encoder.encode(pdf).length;
-    pdf += `${objectId} 0 obj\n${objects[objectId]}\nendobj\n`;
-  }
-
-  const xrefOffset = encoder.encode(pdf).length;
-  pdf += `xref\n0 ${objects.length}\n0000000000 65535 f \n`;
-
-  for (let objectId = 1; objectId < objects.length; objectId += 1) {
-    pdf += `${String(offsets[objectId]).padStart(10, "0")} 00000 n \n`;
-  }
-
-  pdf += `trailer\n<< /Size ${objects.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
-  return encoder.encode(pdf);
-}
-
-function createSelfTestPdfRecord(id, name, pageCount = 3, fillerBytes = 0, blankPages = [], pageSizes = []) {
-  const bytes = createSelfTestPdfBytes(name, pageCount, fillerBytes, blankPages, pageSizes);
-  const blob = new Blob([bytes], { type: "application/pdf" });
-  const now = Date.now();
-
-  return {
-    id,
-    blob,
-    format: DOCUMENT_FORMATS.PDF,
-    lastOpenedAt: now,
-    name,
-    size: blob.size,
-    type: "application/pdf",
-    updatedAt: now,
-  };
-}
-
-function getSelfTestMode() {
-  try {
-    return new URLSearchParams(window.location.search).get("selftest") || "";
-  } catch {
-    return "";
-  }
-}
-
-function updateSelfTestResult(status, detail = "") {
-  window.__portableReaderSelfTestResult = {
-    detail,
-    metrics: window.__portableReaderSelfTestMetrics || {},
-    status,
-    updatedAt: Date.now(),
-  };
-}
-
-function getSelfTestRenderedCanvas() {
-  if (isScrollMode()) {
-    return (
-      els.continuousPages.querySelector('.page-shell[data-rendered="true"] canvas') ||
-      els.continuousPages.querySelector("canvas")
-    );
-  }
-
-  return els.canvas;
-}
-
-function assertSelfTestPdfRendered(label, { requireNonBlank = false } = {}) {
-  const canvas = getSelfTestRenderedCanvas();
-
-  if (!pdfDoc || !canvas?.width || !canvas?.height) {
-    throw new Error(`${label} did not render a PDF page; status=${getStatusText() || ""}`);
-  }
-
-  if (requireNonBlank && isCanvasLikelyBlank(canvas)) {
-    throw new Error(`${label} rendered a blank PDF canvas; status=${getStatusText() || ""}`);
-  }
-}
-
-async function waitForSelfTestPdfRendered(label, { requireNonBlank = false } = {}) {
-  let lastError = null;
-
-  for (let attempt = 0; attempt < 80; attempt += 1) {
-    try {
-      assertSelfTestPdfRendered(label, { requireNonBlank });
-      return;
-    } catch (error) {
-      lastError = error;
-    }
-
-    if (/失败|打不开|不可用/.test(getStatusText() || "")) {
-      throw lastError;
-    }
-
-    await wait(125);
-  }
-
-  throw lastError || new Error(`${label} did not render a PDF page; status=${getStatusText() || ""}`);
-}
-
-async function openSelfTestRecord(record, options, label) {
-  const timeoutMs = 20_000;
-  const timeout = wait(timeoutMs).then(() => {
-    throw new Error(`${label} timed out after ${timeoutMs}ms; status=${getStatusText() || ""}`);
-  });
-
-  const opened = await Promise.race([openDocumentRecord(record, options), timeout]);
-
-  if (opened !== true) {
-    throw new Error(`${label} did not open; status=${getStatusText() || ""}`);
-  }
-
-  await waitForSelfTestPdfRendered(label);
-
-  if (/失败|打不开|不可用/.test(getStatusText() || "")) {
-    throw new Error(`${label} ended with status=${getStatusText()}`);
-  }
-}
-
-async function waitForSelfTestRecordVisible(record, label, { requireNonBlank = false } = {}) {
-  for (let attempt = 0; attempt < 80; attempt += 1) {
-    await wait(250);
-
-    if (state.documentId === record.id && pdfDoc) {
-      await waitForSelfTestPdfRendered(label, { requireNonBlank });
-      return;
-    }
-
-    if (/失败|打不开|不可用/.test(getStatusText() || "")) {
-      throw new Error(`${label} failed with status=${getStatusText()}`);
-    }
-  }
-
-  throw new Error(`${label} did not become visible; status=${getStatusText() || ""}`);
-}
-
-async function waitForSelfTestScrollMode(label) {
-  for (let attempt = 0; attempt < 80; attempt += 1) {
-    await wait(250);
-
-    if (isScrollMode()) {
-      await waitForNextFrame();
-      assertSelfTestPdfRendered(label, { requireNonBlank: true });
-      return;
-    }
-
-    if (/失败|打不开|不可用/.test(getStatusText() || "")) {
-      throw new Error(`${label} failed with status=${getStatusText()}`);
-    }
-  }
-
-  throw new Error(`${label} did not restore scroll mode; status=${getStatusText() || ""}`);
-}
-
-async function clickSelfTestLibraryRecord(record, label) {
-  await openLibrary();
-  const button = Array.from(
-    els.libraryList.querySelectorAll('button[data-library-action="open"]'),
-  ).find((candidate) => candidate.dataset.documentId === record.id);
-
-  if (!button) {
-    throw new Error(`${label} library button was not rendered.`);
-  }
-
-  button.click();
-  await waitForSelfTestRecordVisible(record, label, { requireNonBlank: true });
-}
-
-async function runEncryptedSwitchSelfTest() {
-  const password = "portable-reader-selftest";
-  const encryptedId = `${DOCUMENT_ID_PREFIX}selftest-encrypted-switch`;
-  const otherId = `${DOCUMENT_ID_PREFIX}selftest-other-switch`;
-
-  updateSelfTestResult("running", "prepare");
-  window.__portableReaderSelfTestMetrics = {};
-  setSessionPassword(password);
-  showStatus("自测：准备测试文件...", true);
-  await deleteStoredDocument(encryptedId).catch(() => {});
-  await deleteStoredDocument(otherId).catch(() => {});
-  deleteDocumentProgress(encryptedId);
-  deleteDocumentProgress(otherId);
-
-  const targetPlainRecord = createSelfTestPdfRecord(
-    encryptedId,
-    "selftest encrypted",
-    4,
-    PDF_RANGE_CHUNK_SIZE + 180_000,
-  );
-  const otherRecord = createSelfTestPdfRecord(otherId, "selftest other", 2);
-  const encryptedRecord = await encryptDocumentRecord(targetPlainRecord, password);
-  const backupBlob = await createStoredEncryptedBackupBlob(encryptedRecord);
-  const backupFile =
-    typeof File === "undefined"
-      ? backupBlob
-      : new File([backupBlob], "selftest-target.pprenc", { type: "application/octet-stream" });
-
-  updateSelfTestResult("running", "import encrypted backup");
-  showStatus("自测：导入加密备份...", true);
-  const backupRecord = await parseEncryptedBackupFile(backupFile);
-  const importedRecord = await importEncryptedBackupRecordWithCurrentPassword(backupRecord);
-
-  updateSelfTestResult("running", "open imported encrypted PDF");
-  showStatus("自测：打开导入后的加密 PDF...", true);
-  await openSelfTestRecord(importedRecord, { resetProgress: true }, "open imported encrypted PDF");
-  state.mode = READ_MODES.SCROLL;
-  state.page = 4;
-  state.scrollPage = 4;
-  state.scrollOffsetRatio = 0.25;
-  saveReaderState();
-
-  await putStoredDocument(otherRecord);
-  updateSelfTestResult("running", "open other PDF");
-  showStatus("自测：切换到另一个 PDF...", true);
-  await openSelfTestRecord(otherRecord, { resetProgress: true }, "open other PDF");
-
-  const storedEncryptedRecord = await getStoredDocument(encryptedId);
-  const rawStoredEncryptedRecord = await withStore(
-    "readonly",
-    (store) => requestToPromise(store.get(encryptedId)),
-  );
-
-  if (!hasStoredDocumentPayload(storedEncryptedRecord)) {
-    throw new Error("Stored encrypted self-test record is missing.");
-  }
-
-  if (rawStoredEncryptedRecord?.blob instanceof Blob) {
-    throw new Error("Imported encrypted self-test record was stored as a live Blob.");
-  }
-
-  const storedBlobBytesLength = getStoredBlobBytesLength(rawStoredEncryptedRecord?.blobBytes);
-
-  if (storedBlobBytesLength) {
-    throw new Error("Imported encrypted self-test record still uses whole-file byte storage.");
-  }
-
-  if (
-    !isEncryptedRecordStoredInChunks(storedEncryptedRecord) ||
-    !isEncryptedRecordStoredInChunks(rawStoredEncryptedRecord)
-  ) {
-    throw new Error("Imported encrypted self-test record is missing chunked storage metadata.");
-  }
-
-  const expectedEncryptedPayloadSize = getExpectedEncryptedPayloadSize(storedEncryptedRecord);
-  const storedChunkCount = await countStoredDocumentChunks(storedEncryptedRecord);
-
-  if (storedChunkCount !== storedEncryptedRecord.encryptedChunkStorage.chunkCount) {
-    throw new Error("Imported encrypted self-test chunk count does not match metadata.");
-  }
-
-  if (storedChunkCount < 2) {
-    throw new Error("Imported encrypted self-test did not create multiple storage chunks.");
-  }
-
-  if (
-    getEncryptedPayloadOffset(storedEncryptedRecord) !== 0 ||
-    Number.isFinite(storedEncryptedRecord.encryptedPayloadSize) ||
-    getEncryptedPayloadSize(storedEncryptedRecord) !== expectedEncryptedPayloadSize ||
-    storedEncryptedRecord.encryptedChunkStorage.payloadSize !== expectedEncryptedPayloadSize
-  ) {
-    throw new Error("Imported encrypted self-test record was not saved as a payload-only library record.");
-  }
-
-  const firstStoredChunk = new Uint8Array(await readStoredDocumentChunkBytes(storedEncryptedRecord, 0));
-  const storedPrefix = new TextDecoder().decode(
-    firstStoredChunk.subarray(0, ENCRYPTED_BACKUP_MAGIC.length),
-  );
-
-  if (storedPrefix === ENCRYPTED_BACKUP_MAGIC) {
-    throw new Error("Imported encrypted self-test record still contains backup container bytes.");
-  }
-
-  updateSelfTestResult("running", "export decrypted original PDF");
-  showStatus("自测：导出未加密原文件...", true);
-  const plainExport = await createPlainDocumentExport(storedEncryptedRecord);
-  const [expectedPlainHash, exportedPlainHash] = await Promise.all([
-    window.crypto.subtle.digest("SHA-256", await targetPlainRecord.blob.arrayBuffer()),
-    window.crypto.subtle.digest("SHA-256", await plainExport.blob.arrayBuffer()),
-  ]);
-
-  if (
-    plainExport.fileName !== targetPlainRecord.name ||
-    plainExport.blob.type !== targetPlainRecord.type ||
-    plainExport.blob.size !== targetPlainRecord.blob.size ||
-    bytesToHex(new Uint8Array(exportedPlainHash)) !== bytesToHex(new Uint8Array(expectedPlainHash))
-  ) {
-    throw new Error("Decrypted self-test export does not match the original PDF.");
-  }
-
-  updateSelfTestResult("running", "export stored encrypted PDF");
-  showStatus("自测：导出分块存储的加密 PDF...", true);
-  const exportedBackupBlob = await createStoredEncryptedBackupBlob(storedEncryptedRecord);
-  const exportedBackupRecord = await parseEncryptedBackupFile(exportedBackupBlob);
-  await verifyEncryptedBackupRecord(exportedBackupRecord, password);
-
-  if (getEncryptedPayloadSize(exportedBackupRecord) !== expectedEncryptedPayloadSize) {
-    throw new Error("Exported encrypted self-test backup payload size does not match storage metadata.");
-  }
-
-  updateSelfTestResult("running", "reopen encrypted PDF after switching");
-  showStatus("自测：从书架重新打开加密 PDF...", true);
-  await openSelfTestRecord(storedEncryptedRecord, {}, "reopen encrypted PDF after switching");
-  await waitForSelfTestScrollMode("reopen encrypted PDF restored continuous mode");
-  const metrics = window.__portableReaderSelfTestMetrics || {};
-
-  if ((metrics.pdfRangeRequests || 0) < 1) {
-    throw new Error("Self-test did not exercise PDF range requests.");
-  }
-
-  if ((metrics.encryptedChunkReads || 0) < 2) {
-    throw new Error("Self-test did not read multiple encrypted chunks.");
-  }
-
-  updateSelfTestResult("passed", "encrypted PDF reopened after switching");
-  showStatus("自测通过：加密 PDF 切换后可重新打开。");
-  console.info("Encrypted switch self-test passed.");
-}
-
-async function rapidOpenSelfTestRecords(records, count, delayMs) {
-  const opens = [];
-
-  for (let index = 0; index < count; index += 1) {
-    const record = records[index % records.length];
-    const label = `rapid open ${index + 1}`;
-    const open = Promise.race([
-      openDocumentRecord(record, { resetProgress: true }),
-      wait(25_000).then(() => {
-        throw new Error(`${label} timed out after 25000ms; status=${getStatusText() || ""}`);
-      }),
-    ]).catch((error) => error);
-
-    opens.push(open);
-    await wait(delayMs);
-  }
-
-  await Promise.allSettled(opens);
-}
-
-async function runRapidSwitchSelfTest() {
-  const firstId = `${DOCUMENT_ID_PREFIX}selftest-rapid-a`;
-  const secondId = `${DOCUMENT_ID_PREFIX}selftest-rapid-b`;
-
-  updateSelfTestResult("running", "prepare rapid switch PDFs");
-  window.__portableReaderSelfTestMetrics = {};
-  showStatus("自测：准备快速切换 PDF...", true);
-  await deleteStoredDocument(firstId).catch(() => {});
-  await deleteStoredDocument(secondId).catch(() => {});
-  deleteDocumentProgress(firstId);
-  deleteDocumentProgress(secondId);
-
-  const firstRecord = createSelfTestPdfRecord(firstId, "rapid switch a", 8, PDF_RANGE_CHUNK_SIZE * 4);
-  const secondRecord = createSelfTestPdfRecord(secondId, "rapid switch b", 9, PDF_RANGE_CHUNK_SIZE * 5);
-
-  await putStoredDocument(firstRecord);
-  await putStoredDocument(secondRecord);
-
-  updateSelfTestResult("running", "library click open");
-  showStatus("自测：点击书架文件...", true);
-  state.mode = READ_MODES.PAGED;
-  await clickSelfTestLibraryRecord(firstRecord, "library click PDF");
-
-  updateSelfTestResult("running", "rapid switch paged mode");
-  showStatus("自测：分页模式快速切换...", true);
-  state.mode = READ_MODES.PAGED;
-  await rapidOpenSelfTestRecords([firstRecord, secondRecord], 8, 45);
-  await openSelfTestRecord(secondRecord, { resetProgress: true }, "rapid paged final PDF");
-  assertSelfTestPdfRendered("rapid paged final PDF", { requireNonBlank: true });
-
-  updateSelfTestResult("running", "rapid switch scroll mode");
-  showStatus("自测：连续模式快速切换...", true);
-  state.mode = READ_MODES.SCROLL;
-  await rapidOpenSelfTestRecords([secondRecord, firstRecord], 8, 45);
-  await openSelfTestRecord(firstRecord, { resetProgress: true }, "rapid scroll final PDF");
-  assertSelfTestPdfRendered("rapid scroll final PDF", { requireNonBlank: true });
-
-  updateSelfTestResult("passed", "rapid PDF switching rendered visible pages");
-  showStatus("自测通过：快速切换 PDF 后可正常渲染。");
-  console.info("Rapid PDF switch self-test passed.");
-}
-
-async function runContinuousWindowSelfTest() {
-  const documentId = `${DOCUMENT_ID_PREFIX}selftest-continuous-window`;
-  const targetPage = 110;
-
-  updateSelfTestResult("running", "prepare long PDF");
-  window.__portableReaderSelfTestMetrics = {};
-  showStatus("自测：准备长 PDF 窗口化渲染...", true);
-  await deleteStoredDocument(documentId).catch(() => {});
-  deleteDocumentProgress(documentId);
-
-  const record = createSelfTestPdfRecord(documentId, "continuous window", 120);
-  await putStoredDocument(record);
-  state.mode = READ_MODES.PAGED;
-  await openSelfTestRecord(record, { resetProgress: true }, "continuous window PDF");
-
-  state.mode = READ_MODES.SCROLL;
-  state.page = 1;
-  state.scrollPage = 1;
-  await renderContinuousDocument(1, { behavior: "auto", restoreScroll: false });
-
-  const maxDomPages = getContinuousDomWindowPageCount();
-  const initialShellCount = els.continuousPages.querySelectorAll(".page-shell").length;
-
-  if (initialShellCount > maxDomPages || initialShellCount >= pdfDoc.numPages) {
-    throw new Error(`Continuous DOM window created ${initialShellCount} shells for ${pdfDoc.numPages} pages.`);
-  }
-
-  updateSelfTestResult("running", "jump inside virtualized PDF");
-  await scrollToContinuousPage(targetPage, { behavior: "auto" });
-  await renderContinuousPage(targetPage, renderToken, {
-    force: true,
-    throwOnError: true,
-  });
-  let targetShell = null;
-
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    targetShell = getContinuousShellByPageNumber(targetPage);
-
-    if (targetShell?.dataset.rendered === "true") {
-      break;
-    }
-
-    await wait(100);
-  }
-
-  const finalShellCount = els.continuousPages.querySelectorAll(".page-shell").length;
-
-  if (targetShell?.dataset.rendered !== "true") {
-    throw new Error(`Continuous DOM window did not render page ${targetPage}.`);
-  }
-
-  if (finalShellCount > maxDomPages || continuousDomWindowStart <= 1) {
-    throw new Error(`Continuous DOM window did not move correctly; shells=${finalShellCount}.`);
-  }
-
-  updateSelfTestResult(
-    "passed",
-    `continuous DOM window stayed at ${finalShellCount}/${pdfDoc.numPages} pages`,
-  );
-  showStatus("自测通过：长 PDF 仅保留窗口内页面节点。");
-}
-
-function assertSelfTestFullscreenPaint(label) {
-  const viewport = els.canvasWrap.getBoundingClientRect();
-  const visible = getActuallyVisibleContinuousShells();
-  const hasVisibleInk = visible.some((shell) => {
-    const canvas = shell.querySelector("canvas");
-    if (shell.dataset.rendered !== "true" || !canvas || canvas.width < 2 || canvas.height < 2) return false;
-    const rect = canvas.getBoundingClientRect();
-    return rect.bottom > viewport.top && rect.top < viewport.bottom && !isCanvasLikelyBlank(canvas);
-  });
-  if (!hasVisibleInk) {
-    throw new Error(`${label}: no painted PDF content intersects the viewport without scrolling.`);
-  }
-  if (Math.abs(getAvailableCanvasWidth() - lastLayoutWidth) > 1) {
-    throw new Error(`${label}: PDF was rendered for an outdated fullscreen width.`);
-  }
-}
-
-async function runFullscreenProgressSelfTest() {
-  const documentId = `${DOCUMENT_ID_PREFIX}selftest-fullscreen-progress`;
-  const targetPage = 110;
-
-  updateSelfTestResult("running", "prepare fullscreen progress PDF");
-  showStatus("自测：准备全屏进度测试...", true);
-  await deleteStoredDocument(documentId).catch(() => {});
-  deleteDocumentProgress(documentId);
-
-  const record = createSelfTestPdfRecord(documentId, "fullscreen progress", 120);
-  await putStoredDocument(record);
-  state.mode = READ_MODES.PAGED;
-  await openSelfTestRecord(record, { resetProgress: true }, "fullscreen progress PDF");
-
-  state.mode = READ_MODES.SCROLL;
-  state.page = 1;
-  state.scrollPage = 1;
-  await renderContinuousDocument(1, { behavior: "auto", restoreScroll: false });
-  ensureContinuousDomWindow(targetPage);
-  const precedingPage = targetPage - 1;
-  const precedingPageHeight = getContinuousPageHeight(precedingPage);
-  setContinuousScrollTop(
-    getContinuousPageTopOffset(precedingPage) +
-      precedingPageHeight -
-      els.canvasWrap.clientHeight * 0.2,
-  );
-  await renderContinuousPage(targetPage, renderToken, {
-    force: true,
-    throwOnError: true,
-  });
-  await waitForNextFrame();
-  continuousProgrammaticScrollTarget = 0;
-  continuousProgrammaticScrollUntil = 0;
-  updateCurrentPageFromScroll();
-
-  const before = captureContinuousReadingAnchor();
-
-  if (!before || before.page !== targetPage || state.page !== targetPage) {
-    throw new Error(`Fullscreen progress self-test did not reach page ${targetPage}.`);
-  }
-
-  if (state.scrollPage === state.page) {
-    throw new Error("Fullscreen progress self-test did not create a cross-page viewport.");
-  }
-
-  try {
-    await toggleAppFullscreen();
-    assertSelfTestFullscreenPaint("Enter fullscreen");
-    const entered = captureContinuousReadingAnchor();
-
-    if (!entered || entered.page !== before.page || state.page !== before.page) {
-      throw new Error(`Entering fullscreen changed progress from page ${before.page} to ${state.page}.`);
-    }
-
-    await toggleAppFullscreen();
-    assertSelfTestFullscreenPaint("Exit fullscreen");
-    const exited = captureContinuousReadingAnchor();
-
-    if (!exited || exited.page !== before.page || state.page !== before.page) {
-      throw new Error(`Exiting fullscreen changed progress from page ${before.page} to ${state.page}.`);
-    }
-  } finally {
-    if (appFullscreen) {
-      await toggleAppFullscreen();
-    }
-  }
-
-  updateSelfTestResult("passed", `fullscreen painted visible content and preserved PDF progress at page ${targetPage}`);
-  showStatus(`自测通过：全屏进出无需滚动即可显示，保持在第 ${targetPage} 页。`);
-}
-
-async function runFullscreenScrollSelfTest() {
-  const record = createSelfTestPdfRecord(`${DOCUMENT_ID_PREFIX}selftest-fullscreen-scroll`, "mixed pages", 120, 0, [], [240, 1080, 540, 1600, 720]);
-  await putStoredDocument(record);
-  state.mode = READ_MODES.SCROLL;
-  await openSelfTestRecord(record, { resetProgress: true }, "mixed-size PDF");
-  const doc = pdfDoc;
-  const originalGetPage = doc.getPage.bind(doc);
-  doc.getPage = async (number) => {
-    await wait((number % 3) * 45);
-    return originalGetPage(number);
-  };
-  const assertPosition = (label, before) => {
-    assertSelfTestFullscreenPaint(label);
-    const after = captureContinuousReadingAnchor();
-    if (before.page !== after?.page || Math.abs(before.offsetRatio - after.offsetRatio) > 0.025 || state.page !== after.page) {
-      throw new Error(`${label}: reading position changed from ${before.page}/${before.offsetRatio.toFixed(3)} to ${after?.page}/${after?.offsetRatio.toFixed(3)} (displayed ${state.page}).`);
-    }
-  };
-  try {
-    for (let iteration = 0; iteration < 10; iteration += 1) {
-      const page = [8, 23, 47, 64, 89, 103, 76, 51, 28, 9][iteration];
-      await goToPage(page);
-      await renderContinuousPage(page, renderToken, { force: true, throwOnError: true });
-      continuousProgrammaticScrollTarget = 0;
-      continuousProgrammaticScrollUntil = 0;
-      for (const delta of [95, -40, 130]) {
-        cancelContinuousScrollCorrection();
-        applyContinuousScrollTopInstant(els.canvasWrap.scrollTop + delta);
-        scheduleContinuousScrollUpdate();
-        await waitForNextFrame();
-      }
-      const before = captureContinuousReadingAnchor();
-      updateSelfTestResult("running", `scroll/fullscreen cycle ${iteration + 1}/10`);
-      showStatus(`自测：滚动后切换全屏 ${iteration + 1}/10…`, true);
-      await toggleAppFullscreen();
-      assertPosition(`Enter cycle ${iteration + 1}`, before);
-      await wait(400);
-      assertPosition(`Late enter cycle ${iteration + 1}`, before);
-      await toggleAppFullscreen();
-      assertPosition(`Exit cycle ${iteration + 1}`, before);
-      await wait(400);
-      assertPosition(`Late exit cycle ${iteration + 1}`, before);
-    }
-    updateSelfTestResult("passed", "20 fullscreen transitions after scrolling mixed-size pages kept visible content and reading position");
-    showStatus("自测通过：滚动后全屏进出 20 次，画面和阅读位置保持正常。", true);
-  } finally {
-    doc.getPage = originalGetPage;
-    if (appFullscreen) await toggleAppFullscreen();
-  }
-}
-
-async function runLockSecuritySelfTest() {
-  const password = "portable-reader-lock-selftest";
-  const originalConfig = window.localStorage.getItem(LOCK_KEY);
-
-  try {
-    updateSelfTestResult("running", "create Argon2id lock config");
-    const currentConfig = await createCurrentLockConfig(password);
-
-    if (!isCurrentLockConfig(currentConfig) || currentConfig.hash || currentConfig.salt) {
-      throw new Error("Current lock configuration is not an Argon2id encoded hash.");
-    }
-
-    setLockConfig(currentConfig);
-
-    if (!(await verifyLockPassword(password, { upgradeLegacy: false }))) {
-      throw new Error("Argon2id lock configuration rejected the correct password.");
-    }
-
-    if (await verifyLockPassword(`${password}-wrong`, { upgradeLegacy: false })) {
-      throw new Error("Argon2id lock configuration accepted an incorrect password.");
-    }
-
-    updateSelfTestResult("running", "migrate legacy lock config");
-    const legacySalt = createSalt();
-    const legacyHash = await hashPassword(password, legacySalt);
-    setLockConfig({
-      hash: legacyHash,
-      hashAlgorithm: "SHA-256",
-      salt: legacySalt,
-      version: 2,
-    });
-
-    if (!(await verifyLockPassword(password))) {
-      throw new Error("Legacy lock configuration rejected the correct password.");
-    }
-
-    const migratedConfig = getLockConfig();
-
-    if (!isCurrentLockConfig(migratedConfig) || migratedConfig.hash || migratedConfig.salt) {
-      throw new Error("Legacy lock configuration was not migrated to Argon2id.");
-    }
-
-    if (!(await verifyLockPassword(password, { upgradeLegacy: false }))) {
-      throw new Error("Migrated Argon2id lock configuration rejected the correct password.");
-    }
-
-    updateSelfTestResult("passed", "Argon2id lock verification and legacy migration passed");
-    showStatus("自测通过：密码锁已使用 Argon2id，旧配置可自动迁移。");
-  } finally {
-    if (originalConfig === null) {
-      window.localStorage.removeItem(LOCK_KEY);
-    } else {
-      window.localStorage.setItem(LOCK_KEY, originalConfig);
-    }
-  }
-}
-
-async function runDiagnosticsSelfTest() {
-  updateSelfTestResult("running", "prepare diagnostics");
-  latestDiagnosticsText = "";
-  diagnosticsBuildPromise = null;
-  showDiagnosticFailureStatus("这个 PDF 暂时打不开。", {
-    documentId: `${DOCUMENT_ID_PREFIX}selftest-diagnostics`,
-    error: summarizeError(new Error("diagnostics self-test")),
-    phase: "diagnostics-selftest",
-  });
-
-  const text = await diagnosticsBuildPromise;
-
-  if (els.statusDiagnosticsButton.hidden) {
-    throw new Error("Diagnostics button is hidden after failure status.");
-  }
-
-  if (!text || !text.includes("portable-pdf-reader-diagnostics")) {
-    throw new Error("Diagnostics text was not prepared.");
-  }
-
-  updateSelfTestResult("passed", `diagnostics ready: ${text.length} bytes`);
-}
-
-async function runReaderRegressionSelfTest() {
-  updateSelfTestResult("running", "blank PDF and temporary document regression");
-  window.__portableReaderSelfTestMetrics = {};
-  const record = createSelfTestPdfRecord(`${DOCUMENT_ID_PREFIX}selftest-reader-regressions`, "blank pages.pdf", 3, 0, [1, 2, 3]);
-  await putStoredDocument(record);
-  state.mode = READ_MODES.PAGED;
-  await openSelfTestRecord(record, { resetProgress: true }, "blank first page");
-  await goToPage(3);
-  await setReadMode(READ_MODES.SCROLL);
-  await wait(800);
-  const renderCount = window.__portableReaderSelfTestMetrics.continuousPageRenders || 0;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    checkVisibleContinuousPages();
-    await wait(600);
-  }
-  if ((window.__portableReaderSelfTestMetrics.continuousPageRenders || 0) !== renderCount) {
-    throw new Error("Legitimate blank pages were rendered again while idle.");
-  }
-
-  await setReadMode(READ_MODES.PAGED);
-  await goToPage(3);
-  persistReaderPositionNow();
-  const originalSave = saveDocumentFile;
-  try {
-    saveDocumentFile = async () => { throw new DOMException("Self-test quota failure", "QuotaExceededError"); };
-    const temporaryFile = new File([record.blob], "temporary.pdf", { type: "application/pdf" });
-    if (!await handleFileSelection(temporaryFile) || state.documentId !== "") {
-      throw new Error("Unsaved PDF did not open as a temporary document.");
-    }
-    await goToPage(2);
-    persistReaderPositionNow();
-    if (readDocumentProgress(record.id)?.page !== 3 ||
-        JSON.parse(window.localStorage.getItem(STATE_KEY)).documentId !== record.id) {
-      throw new Error("Temporary document overwrote saved reading progress.");
-    }
-  } finally {
-    saveDocumentFile = originalSave;
-  }
-  await openSelfTestRecord(record, {}, "return to saved book");
-  if (state.page !== 3) throw new Error("Saved book lost its page after temporary reading.");
-
-  updateSelfTestResult("running", "large export file storage");
-  showStatus("自测：验证大文件分块导出...", true);
-  const chunkSize = 1024 * 1024;
-  async function* chunks() {
-    for (let index = 0; index < 33; index += 1) {
-      yield new Uint8Array(chunkSize).fill(index + 17);
-    }
-  }
-  const blob = await createExportBlob(chunks(), { size: 33 * chunkSize, type: "application/pdf" });
-  try {
-    const first = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
-    const last = new Uint8Array(await blob.slice(-16).arrayBuffer());
-    if (first.some((byte) => byte !== 17) || last.some((byte) => byte !== 49)) {
-      throw new Error("Large export bytes did not match their source.");
-    }
-  } finally {
-    await releaseExportBlob(blob);
-  }
-  updateSelfTestResult("passed", "blank pages, temporary progress and large export verified");
-  showStatus("自测通过：空白页、临时阅读进度和大文件导出正常。", true);
-}
-
-async function waitForPdfNavigationSelfTest(predicate, label) {
-  for (let attempt = 0; attempt < 120; attempt++) {
-    if (predicate()) return;
-    await wait(100);
-  }
-  throw new Error(`PDF navigator: timed out waiting for ${label}`);
-}
-
-async function runPdfNavigationSelfTest() {
-  const record = createSelfTestPdfRecord(`${DOCUMENT_ID_PREFIX}selftest-navigation`, "Preview 1200", 1200, 0, [], [540, 1080, 720, 1600]);
-  await putStoredDocument(record);
-  state.mode = READ_MODES.SCROLL;
-  await openSelfTestRecord(record, { resetProgress: true }, "thumbnail navigation PDF");
-  await navigatePdfFromPreview(148);
-  restoreContinuousReadingAnchor({ page: 148, offsetRatio: 0.43, viewportRatio: CONTINUOUS_READING_MARKER_RATIO });
-  await wait(400);
-  updateCurrentPageFromScroll();
-  const origin = capturePdfNavigationPosition();
-  saveReaderState();
-  const savedPage = JSON.parse(window.localStorage.getItem(STATE_KEY)).page;
-  const openPreview = () => {
-    if (!pdfNavigator.open()) throw new Error("Preview did not open");
-    const panel = document.querySelector(".pdf-navigator-panel").getBoundingClientRect();
-    if (Math.abs(panel.top) > 1 || Math.abs(panel.bottom - window.innerHeight) > 2 ||
-        Math.abs(panel.left) > 1 || Math.abs(panel.right - window.innerWidth) > 2) throw new Error("Preview must fill the entire reader viewport");
-  };
-  const select = (page) => {
-    const input = document.querySelector("#pdfNavigatorPageInput");
-    input.value = String(page);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  };
-  const commit = async (page) => {
-    select(page);
-    document.querySelector(".pdf-navigator-go").click();
-    await waitForPdfNavigationSelfTest(() => !pdfNavigator.isOpen() && state.page === page, `jump to ${page}`);
-  };
-  updateSelfTestResult("running", "preview leaves reading position and saved progress unchanged");
-  openPreview();
-  const strip = document.querySelector(".pdf-navigator-strip");
-  for (const [type, y] of [["pointerdown", 300], ["pointermove", 180], ["pointerup", 180]]) {
-    strip.dispatchEvent(new PointerEvent(type, { pointerId: 17, pointerType: "touch", clientY: y, bubbles: true, cancelable: true }));
-  }
-  if (Number(document.querySelector("#pdfNavigatorPageInput").value) <= origin.page || state.page !== origin.page) throw new Error("Vertical thumbnail drag must change only its preview candidate");
-  for (const page of [400, 900, 1, 1200, 900]) select(page);
-  await waitForPdfNavigationSelfTest(() => document.querySelectorAll(".pdf-navigator-thumbnail canvas").length === 3, "three real thumbnails");
-  const previewAnchor = captureContinuousReadingAnchor();
-  if (state.page !== origin.page || previewAnchor.page !== origin.page ||
-      Math.abs(previewAnchor.offsetRatio - origin.continuousAnchor.offsetRatio) > 0.02 ||
-      JSON.parse(window.localStorage.getItem(STATE_KEY)).page !== savedPage) throw new Error("Preview changed reading progress");
-  await commit(900);
-  const back = document.querySelector("#pdfNavigatorReturnButton");
-  if (back.hidden || !back.textContent.includes(String(origin.page))) throw new Error("Missing original return point");
-  await goToPage(901);
-  await renderContinuousPage(901, renderToken, { force: true });
-  if (!back.textContent.includes(String(origin.page))) throw new Error("Ordinary page turn replaced the original return point");
-  updateSelfTestResult("running", "fullscreen retains navigation history and preview does not move the PDF");
-  await toggleAppFullscreen();
-  if (back.hidden) throw new Error("Fullscreen cleared the return point");
-  openPreview();
-  select(1200);
-  document.querySelector(".pdf-navigator-close").click();
-  await toggleAppFullscreen();
-  back.click();
-  await waitForPdfNavigationSelfTest(() => back.hidden && !pdfNavigationTransaction, "precise continuous return");
-  await wait(350);
-  const returned = captureContinuousReadingAnchor();
-  if (returned.page !== origin.page || Math.abs(returned.offsetRatio - origin.continuousAnchor.offsetRatio) > 0.025) throw new Error("Returning lost the page's reading position");
-  assertSelfTestFullscreenPaint("Thumbnail return");
-
-  updateSelfTestResult("running", "paged preview restores zoom and reading point");
-  await setReadMode(READ_MODES.PAGED);
-  state.zoom = 1.6;
-  await renderPage(148);
-  els.canvasWrap.scrollLeft = Math.max(0, els.canvasWrap.scrollWidth - els.canvasWrap.clientWidth) / 2;
-  els.canvasWrap.scrollTop = Math.min(180, Math.max(0, els.canvasWrap.scrollHeight - els.canvasWrap.clientHeight));
-  const paged = capturePdfNavigationPosition();
-  openPreview();
-  await commit(777);
-  back.click();
-  await waitForPdfNavigationSelfTest(() => back.hidden && !pdfNavigationTransaction, "precise paged return");
-  const pagedAfter = capturePagedReadingAnchor();
-  if (state.zoom !== paged.zoom || pagedAfter.page !== paged.page ||
-      Math.abs(pagedAfter.xRatio - paged.pagedAnchor.xRatio) > 0.025 ||
-      Math.abs(pagedAfter.yRatio - paged.pagedAnchor.yRatio) > 0.025) throw new Error("Paged return lost zoom or its anchor");
-
-  updateSelfTestResult("running", "switching books clears previews; a one-page PDF remains usable");
-  openPreview();
-  select(1000);
-  const short = createSelfTestPdfRecord(`${DOCUMENT_ID_PREFIX}selftest-navigation-short`, "Single page", 1);
-  await putStoredDocument(short);
-  await openSelfTestRecord(short, { resetProgress: true }, "single-page navigation PDF");
-  if (pdfNavigator.isOpen() || !back.hidden) throw new Error("Old preview survived a document switch");
-  openPreview();
-  await waitForPdfNavigationSelfTest(() => document.querySelectorAll(".pdf-navigator-thumbnail canvas").length === 1, "single-page thumbnail");
-  if (!document.querySelector("#pdfNavigatorRange").disabled) throw new Error("Single-page slider should be disabled");
-  pdfNavigator.close();
-  state.mode = READ_MODES.SCROLL;
-  state.zoom = 1;
-  await openSelfTestRecord(record, { resetProgress: true }, "final navigation PDF");
-  await navigatePdfFromPreview(148);
-  updateSelfTestResult("passed", "real thumbnails, preview isolation, fullscreen, precise return in both modes and document switching passed");
-  showStatus("自测通过：缩略图、预览进度隔离、全屏、精确返回和切书正常。", true);
-}
-
-async function runSelfTest(mode) {
-  if (
-    ![
-      "continuous-window",
-      "diagnostics",
-      "encrypted-switch",
-      "fullscreen-progress",
-      "fullscreen-scroll",
-      "lock-security",
-      "rapid-switch",
-      "reader-regressions",
-      "pdf-navigation",
-    ].includes(mode)
-  ) {
-    showStatus(`未知自测：${mode}`, true);
-    return;
-  }
-
-  try {
-    if (mode === "pdf-navigation") {
-      await runPdfNavigationSelfTest();
-    } else if (mode === "reader-regressions") {
-      await runReaderRegressionSelfTest();
-    } else if (mode === "diagnostics") {
-      await runDiagnosticsSelfTest();
-    } else if (mode === "continuous-window") {
-      await runContinuousWindowSelfTest();
-    } else if (mode === "fullscreen-progress") {
-      await runFullscreenProgressSelfTest();
-    } else if (mode === "fullscreen-scroll") {
-      await runFullscreenScrollSelfTest();
-    } else if (mode === "lock-security") {
-      await runLockSecuritySelfTest();
-    } else if (mode === "rapid-switch") {
-      await runRapidSwitchSelfTest();
-    } else {
-      await runEncryptedSwitchSelfTest();
-    }
-  } catch (error) {
-    console.error(error);
-    updateSelfTestResult("failed", error?.message || String(error));
-    showStatus(`自测失败：${error?.message || error}`, true);
-  }
-}
 
 async function registerServiceWorker() {
   if (!("serviceWorker" in navigator)) {
@@ -11779,7 +10447,7 @@ async function registerServiceWorker() {
     const registration = await navigator.serviceWorker.register("./sw.js", {
       updateViaCache: "none",
     });
-    registration.update?.().catch(() => {});
+    registration?.update?.().catch(() => {});
   } catch (error) {
     console.warn(error);
   }
@@ -11844,15 +10512,7 @@ wireEvents();
 setReaderVisible(false);
 updateViewerMode();
 updateControls();
-const selfTestMode = getSelfTestMode();
-if (!selfTestMode) registerServiceWorker();
-if (selfTestMode) {
-  runSelfTest(selfTestMode).catch((error) => {
-    console.error(error);
-    showStatus(`自测失败：${error?.message || error}`, true);
-  });
-} else if (initializeLock()) {
-  renderLibraryList();
-} else {
-  handleUnlockedSession().catch((error) => console.warn(error));
+export function startReader() {
+  if (!initializeLock()) handleUnlockedSession().catch((error) => console.warn(error));
+  registerServiceWorker();
 }

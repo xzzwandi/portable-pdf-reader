@@ -34,7 +34,7 @@ npm.cmd run start
 电脑访问：
 
 ```text
-http://127.0.0.1:5173/?v=121
+http://127.0.0.1:5173/?v=122
 ```
 
 手机访问时，手机和电脑需要在同一个 Wi-Fi 下，然后把 `127.0.0.1` 换成电脑的局域网 IP。
@@ -62,7 +62,7 @@ npm.cmd run serve:dist
 然后访问：
 
 ```text
-http://127.0.0.1:5174/?v=121
+http://127.0.0.1:5174/?v=122
 ```
 
 ## iPhone 使用
@@ -89,10 +89,12 @@ http://127.0.0.1:5174/?v=121
 
 `?selftest=fullscreen-scroll` 使用高矮混排的 120 页 PDF，并延迟部分页面加载；滚动到不同位置后连续切换全屏 20 次，检查可见画布、页码及页内位置，包含后台补画完成后的二次检查。切换时会暂停惯性滚动，已测页面比例跨布局保留，旧滚动校正和旧渲染队列不能影响新视图。自测模式不注册 Service Worker，便于复测最新代码。
 
-浏览器自测使用独立的本地测试端口，避免改变日常书架的阅读状态：
+浏览器自测命令会生成专用测试站点，在本机独立端口运行。发布版本只包含日常阅读入口。
 
 ```powershell
-py -3 -m http.server 5183 --bind 127.0.0.1
+npm.cmd run test:browser
 ```
 
 访问 `http://127.0.0.1:5183/?selftest=reader-regressions`，测试空白首页、连续空白页、存储失败后的进度，以及 33 MiB 临时文件导出。页面显示「自测通过」表示完成。已有 `encrypted-switch`、`rapid-switch`、`continuous-window` 和 `fullscreen-progress` 自测仍可通过同一参数运行。
+
+同一测试站点支持 `?selftest=epub-reading` 检查 EPUB 插图、切换模式、章内目录、切书和缺失章节，`?selftest=library-concurrency` 检查加密书籍的并发导入和从原文件恢复缺失分块。自测站点使用独立的书架数据库和阅读进度。

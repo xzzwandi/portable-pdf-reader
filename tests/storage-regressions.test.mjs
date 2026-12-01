@@ -159,7 +159,9 @@ for (const format of ["pdf", "epub"]) {
       getDocumentFormatFromFile: () => format,
       getLockConfig: () => ({ enabled: true }),
       hasStoredDocumentPayload: (record) => Boolean(record?.blob),
-      putStoredDocument: async () => writes += 1,
+      isLibraryUnlocked: () => true, isEncryptedRecordStoredInChunks: () => false,
+      reviveStoredDocumentRecord: (record) => record,
+      putStoredDocument: async (record) => { writes++; return { record, inserted: true }; },
       encryptDocumentRecord: async (record) => { encryptions += 1; return record; },
       isEncryptedBackupFile: () => false, isSupportedDocumentFile: () => true,
       recordDiagnosticEvent: noop, summarizeFile: noop, summarizeRecordForDiagnostics: noop,
@@ -280,4 +282,70 @@ test("a new service worker waits for the complete shell and removes only its own
   assert.deepEqual(worker.events, ["skip-waiting"]);
   await worker.dispatch("activate");
   assert.deepEqual(worker.events, ["skip-waiting", `delete:${oldCache}`, "claim"]);
+});
+
+test("locked sessions cannot acquire a library connection, including a pending open", async () => {
+  let request;
+  let closed = false;
+  let configured = true;
+  const overlay = { hidden: true };
+  const context = vm.createContext({
+    DB_NAME: "test", DB_VERSION: 3, els: { lockOverlay: overlay }, sessionPassword: "",
+    getLockConfig: () => configured,
+    window: { indexedDB: { open() { request = {}; return request; } } },
+  });
+  load(context, ["isLibraryUnlocked", "openDatabase"]);
+  await assert.rejects(context.openDatabase(), /解锁/);
+  assert.equal(request, undefined);
+  context.sessionPassword = "unlocked";
+  const pending = context.openDatabase();
+  overlay.hidden = false;
+  request.result = { close() { closed = true; } };
+  request.onsuccess();
+  await assert.rejects(pending, /解锁/);
+  assert.equal(closed, true);
+  overlay.hidden = true;
+  configured = false;
+  context.sessionPassword = "";
+  assert.equal(context.isLibraryUnlocked(), true);
+});
+
+test("fallback restore loads the selected book's payload and its own page", async () => {
+  const record = { id: "remaining", blob: new Blob(["book"]) };
+  let opened;
+  const context = vm.createContext({
+    state: { documentId: "deleted", page: 88 },
+    readSavedState: noop, updateViewerMode: noop, updateControls: noop, showStatus: noop,
+    getStoredDocument: async (id) => id === record.id ? record : null,
+    hasStoredDocumentPayload: (value) => Boolean(value?.blob),
+    readLibraryDocuments: async () => [{ id: record.id, hasPayload: true }],
+    ensureEncryptedRecordStoredInChunks: async (value) => value,
+    getDocumentFormat: () => "pdf", getRecordDisplayName: async () => "remaining.pdf",
+    applyDocumentProgress: (id, fallback) => { assert.equal(id, record.id); context.state.page = fallback; },
+    beginDocumentOpen: () => 1, DOCUMENT_FORMATS: { EPUB: "epub" },
+    loadPdfFromRecord: async (value, _meta, page) => { opened = { value, page }; return true; },
+    touchStoredDocument: async () => {}, renderLibraryList: noop,
+  });
+  load(context, ["restoreLastDocument"]);
+  await context.restoreLastDocument();
+  assert.equal(opened.value, record);
+  assert.equal(opened.page, 1);
+});
+
+test("an HTTP failure and a later offline navigation reuse the last successful HTML", async () => {
+  const saved = new Map();
+  const address = "https://reader.test/";
+  let network = new Response("Working reader", { headers: { "Content-Type": "text/html; charset=utf-8" } });
+  const cache = { put: async (key, value) => saved.set(key, value), match: async (key) => saved.get(key)?.clone() };
+  const context = vm.createContext({
+    Response, self: { addEventListener: noop }, caches: { open: async () => cache },
+    fetch: async () => { if (!network) throw new TypeError("offline"); return network.clone(); },
+  });
+  vm.runInContext(workerSource, context);
+  assert.equal(await (await context.fetchNavigation(address)).text(), "Working reader");
+  network = new Response("Maintenance", { status: 503 });
+  assert.equal(await (await context.fetchNavigation(address)).text(), "Working reader");
+  assert.equal((await context.fetchNavigation(address + "missing")).status, 503);
+  network = null;
+  assert.equal(await (await context.fetchNavigation(address)).text(), "Working reader");
 });

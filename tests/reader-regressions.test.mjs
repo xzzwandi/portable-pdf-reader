@@ -114,7 +114,7 @@ test("continuous health checks accept blank content and cap lost-ink recovery", 
     waitForPdfOperation: async (promise) => promise, PDF_RENDER_TIMEOUT_MS: 1000,
     isContinuousRenderCurrent: () => true, getScaledViewport: () => ({}),
     shouldRenderContinuousDirectToTarget: () => false,
-    document: { createElement: () => canvas }, prepareCanvas: () => ({}), noteSelfTestMetric: noop,
+    document: { createElement: () => canvas }, prepareCanvas: () => ({}), notePdfMetric: noop,
     ensureContinuousCanvas: () => canvas, commitRenderedCanvas: noop, releaseCanvasBitmap: noop,
     pruneContinuousPages: noop,
   });
@@ -127,7 +127,7 @@ test("continuous health checks accept blank content and cap lost-ink recovery", 
 function temporaryContext(format) {
   const values = new Map();
   const context = vm.createContext({
-    console: { error: noop, warn: noop },
+    console: { error: noop, warn: noop }, isLibraryUnlocked: () => true,
     state: { documentId: "doc:old-book", fileName: "old.pdf", page: 88, scrollPage: 88, zoom: 1, mode: "paged", epubCfi: "old-cfi" },
     pdfDoc: { numPages: 100 }, epubBook: null, activePdfLoadingTask: null, activePdfRangeFailurePromise: null,
     pdfNavigationTransaction: null,
@@ -185,6 +185,7 @@ test("a large library reads its progress map once", async () => {
   let reads = 0;
   const element = () => ({ dataset: {}, classList: { toggle: noop }, append: noop, replaceChildren: noop });
   const context = vm.createContext({
+    isLibraryUnlocked: () => true,
     els: { libraryOverlay: { hidden: false }, libraryList: element(), libraryEmptyState: {} },
     libraryListDirty: true, libraryRenderRequestId: 0, libraryRecordCache: new Map(),
     performance, waitForNextFrame: async () => {},
@@ -294,4 +295,26 @@ test("large exports await partial file writes, preserve source buffers and clean
   } finally {
     globalThis.Worker = originalWorker;
   }
+});
+
+test("EPUB display failures and timeouts release their timer and rendition listener", async () => {
+  let fireTimeout;
+  let handler;
+  const context = vm.createContext({
+    window: { setTimeout(fn) { fireTimeout = fn; return 1; }, clearTimeout() { fireTimeout = null; } },
+  });
+  const rendition = {
+    on(event, fn) { assert.equal(event, "displayerror"); handler = fn; },
+    off(event, fn) { assert.equal(event, "displayerror"); assert.equal(handler, fn); handler = null; },
+  };
+  load(context, ["waitForEpubOperation"]);
+  for (const timeout of [false, true]) {
+    const pending = context.waitForEpubOperation(() => new Promise(() => {}), rendition);
+    if (timeout) fireTimeout(); else handler(new Error("missing chapter"));
+    await assert.rejects(pending, timeout ? /超时/ : /missing chapter/);
+    assert.equal(handler, null);
+    assert.equal(fireTimeout, null);
+  }
+  assert.equal(await context.waitForEpubOperation(() => Promise.resolve("chapter"), rendition), "chapter");
+  assert.equal(handler, null);
 });

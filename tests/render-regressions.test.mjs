@@ -130,7 +130,7 @@ test("actual continuous rendering errors consume the retry budget and a successf
     waitForPdfOperation: async (promise) => promise, PDF_RENDER_TIMEOUT_MS: 1000,
     isContinuousRenderCurrent: () => true, getScaledViewport: () => ({}),
     shouldRenderContinuousDirectToTarget: () => false,
-    prepareCanvas: noop, noteSelfTestMetric: noop, isCanvasLikelyBlank: () => false,
+    prepareCanvas: noop, notePdfMetric: noop, isCanvasLikelyBlank: () => false,
     ensureContinuousCanvas: () => canvas, commitRenderedCanvas: noop,
     releaseCanvasBitmap: noop, releaseContinuousCanvas: noop, pruneContinuousPages: noop,
     console: { error: noop },

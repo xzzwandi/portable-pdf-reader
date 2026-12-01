@@ -1,4 +1,6 @@
-const BOOKMARK_KEY = "portable-pdf-reader-pdf-bookmarks";
+import { DB_NAME } from "./constants.js?v=122";
+
+const BOOKMARK_KEY = `${DB_NAME}-pdf-bookmarks`;
 const MAX_BOOKMARK_DOCUMENTS = 200;
 const MAX_BOOKMARKS = 500;
 const MAX_RESULTS = 300;
